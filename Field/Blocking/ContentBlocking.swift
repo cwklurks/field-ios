@@ -27,6 +27,9 @@ import os
 
     private var shields: Shields
     private var lists: [WKContentRuleList] = []
+    /// Quiet's cookie-banner list, once compiled: kept apart from `lists`,
+    /// since it goes on and off with Quiet, not with the shield.
+    private var quietList: WKContentRuleList?
     private let manifestURL: URL?
     private let storeURL: URL?
     private let idle: Duration
@@ -48,6 +51,9 @@ import os
     private let wanting = NSMapTable<WKUserContentController, NSNumber>.weakToStrongObjects()
     /// Controllers whose next page loads without the lists: "Load anyway".
     private let passing = NSHashTable<WKUserContentController>.weakObjects()
+    /// Controllers whose page wants Quiet's list, and those that have it on.
+    private let wantingQuiet = NSHashTable<WKUserContentController>.weakObjects()
+    private let quieted = NSHashTable<WKUserContentController>.weakObjects()
 
     /// `store` is a directory for a store of its own (tests), or nil for
     /// WebKit's default. `idle` is how long the app has to be quiet before
@@ -125,12 +131,28 @@ import os
     /// Before each main-frame navigation: the lists go on or come off this
     /// tab's controller for the site it's heading to. A rule list holds from
     /// the moment it's added, so doing this here covers the whole page.
-    func apply(to controller: WKUserContentController, host: String?) {
+    /// `quiet` is whether Quiet is on for that site: its list goes with it.
+    func apply(to controller: WKUserContentController, host: String?, quiet: Bool = false) {
         let passes = passing.contains(controller)
         passing.remove(controller)
         let wants = !passes && shields.isOn(for: host)
         wanting.setObject(NSNumber(value: wants), forKey: controller)
         put(wants ? lists.count : 0, on: controller)
+        setQuiet(quiet, on: controller)
+    }
+
+    /// Quiet's list on or off a tab. WebKit reads a page's rule lists as it
+    /// loads, so the change holds from its next page on.
+    func setQuiet(_ on: Bool, on controller: WKUserContentController) {
+        if on { wantingQuiet.add(controller) } else { wantingQuiet.remove(controller) }
+        guard let quietList, on != quieted.contains(controller) else { return }
+        if on {
+            controller.add(quietList)
+            quieted.add(controller)
+        } else {
+            controller.remove(quietList)
+            quieted.remove(controller)
+        }
     }
 
     private func put(_ count: Int, on controller: WKUserContentController) {
@@ -194,7 +216,9 @@ import os
         use(manifest, found)
         lookedUp()
 
-        let missing = zip(manifest.lists, manifest.identifiers).filter { found[$0.1] == nil }
+        // Quiet's list last: the blocker's protect every page.
+        let unfound = zip(manifest.every, manifest.identifiers).filter { found[$0.1] == nil }
+        let missing = unfound.filter { !$0.0.isQuiet } + unfound.filter { $0.0.isQuiet }
         if !missing.isEmpty, let directory = manifest.directory {
             for (list, id) in missing {
                 let inflating = ContinuousClock.now
@@ -251,8 +275,13 @@ import os
     /// The lists found so far, in the manifest's order, onto every open page
     /// that wants them. They only ever grow, which is what lets `apply` count them.
     private func use(_ manifest: BlockingManifest, _ found: [String: WKContentRuleList]) {
-        lists = manifest.identifiers.compactMap { found[$0] }
-        ready = lists.count == manifest.lists.count
+        let named = zip(manifest.every, manifest.identifiers)
+        lists = named.filter { !$0.0.isQuiet }.compactMap { found[$0.1] }
+        ready = named.allSatisfy { found[$0.1] != nil }
+        if quietList == nil, let id = named.first(where: { $0.0.isQuiet })?.1, let list = found[id] {
+            quietList = list
+            wantingQuiet.allObjects.forEach { setQuiet(true, on: $0) }
+        }
         for case let controller as WKUserContentController in wanting.keyEnumerator().allObjects
         where wanting.object(forKey: controller)?.boolValue == true {
             put(lists.count, on: controller)

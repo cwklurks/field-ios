@@ -9,15 +9,22 @@ enum Opening {
         case sameTab
         /// A window a script opened: a popup.
         case block
+        /// A window a script opened on a tap: a tab of its own, tied to the
+        /// page that opened it, so a sign-in can finish.
+        case window
         /// A scheme Field doesn't open (mail, phone, the App Store) yet.
         case ignore
     }
 
     static let schemes: Set<String> = ["http", "https", "about", "data", "blob"]
 
-    static func decide(_ url: URL?, newWindow: Bool, byLink: Bool) -> Decision {
+    /// `tapped`: a script's window that came with a tap. With no address
+    /// yet, it's a blank one, sent somewhere after.
+    static func decide(_ url: URL?, newWindow: Bool, byLink: Bool, tapped: Bool = false) -> Decision {
+        if url == nil, newWindow, tapped, !byLink { return .window }
         guard let scheme = url?.scheme?.lowercased(), schemes.contains(scheme) else { return .ignore }
         guard newWindow else { return .allow }
-        return byLink ? .sameTab : .block
+        if byLink { return .sameTab }
+        return tapped ? .window : .block
     }
 }

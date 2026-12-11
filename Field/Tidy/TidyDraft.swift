@@ -135,10 +135,10 @@ import SwiftUI
         switch draft.mode {
         case .tidy:
             after = before.applying(chosen)
-            line = "Grouped \(count) \(count == 1 ? "tab" : "tabs")"
+            line = "Grouped \(count) \(count == 1 ? "tab" : "tabs")."
         case .similar(let group, let name):
             after = before.adding(chosen.flatMap(\.ids), to: group)
-            line = "Added \(count) \(count == 1 ? "tab" : "tabs") to \(name)"
+            line = "Added \(count) \(count == 1 ? "tab" : "tabs") to \(name)."
         }
         guard after != before else { return }
         regroup(after)

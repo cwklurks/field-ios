@@ -37,7 +37,7 @@ struct PrivateSettingsSection: View {
                 HStack {
                     Text("What Private can't do").ramp(.row)
                     Spacer()
-                    Image(systemName: "chevron.right").ramp(.caption).foregroundStyle(Palette.muted)
+                    Chevron()
                 }
                 .frame(minHeight: 44)
                 .contentShape(.rect)

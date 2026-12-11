@@ -78,6 +78,9 @@ final class Fixture: Sendable {
     private static func respond(on connection: NWConnection, path: String) {
         let (status, type, body): (String, String, Data) = switch path {
         case "/article": ("200 OK", "text/html; charset=utf-8", Data(Article.html.utf8))
+        // The article under a consent banner, as a OneTrust site shows it (QuietTour).
+        case "/consent": ("200 OK", "text/html; charset=utf-8", Data(Article.html.replacingOccurrences(
+            of: "</body>", with: Article.consentBanner + "</body>").utf8))
         case let path where path.hasPrefix("/figure/"):
             ("200 OK", "image/svg+xml", Data(Article.svg(Int(path.dropFirst(8).prefix { $0.isNumber }) ?? 0).utf8))
         default: ("404 Not Found", "text/plain", Data("Not found".utf8))

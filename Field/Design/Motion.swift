@@ -16,8 +16,17 @@ enum Motion {
         .interpolatingSpring(Spring(response: 0.34, dampingRatio: 0.82), initialVelocity: velocity)
     }
 
-    /// With Reduce Motion on, every spring becomes the quick fade.
+    /// With Reduce Motion on, every spring becomes the quick fade. Saving
+    /// battery does the same: fewer frames drawn for the same change.
     static func calm(_ animation: Animation) -> Animation {
-        UIAccessibility.isReduceMotionEnabled ? quick : animation
+        light ? quick : animation
+    }
+
+    /// Reduce Motion is on, or Field is saving battery (Power): decoration
+    /// goes, and springs become the quick ease. Motion that shows where
+    /// something went (the bar into the field, a page into its card) keeps
+    /// its springs while saving, since it's how you follow what happened.
+    static var light: Bool {
+        UIAccessibility.isReduceMotionEnabled || Power.saving
     }
 }

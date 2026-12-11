@@ -77,6 +77,15 @@ public enum Stale {
         return Found(untouched: untouched, duplicates: duplicates)
     }
 
+    /// The other tabs open at the page `id` shows, in the order given: what
+    /// "open twice" means, by the same idea of a page as `find`.
+    public static func copies(of id: UUID, in tabs: [Tab]) -> [UUID] {
+        guard let tab = tabs.first(where: { $0.id == id }), let address = Address(tab) else { return [] }
+        return tabs.filter { other in
+            other.id != id && Address(other).map { $0.isSame(as: address) } == true
+        }.map(\.id)
+    }
+
     /// The banner's sentence; nil when there's nothing to say.
     public static func line(_ found: Found, days: Int = defaultDays) -> String? {
         let old = found.untouched.count, copies = found.duplicates.count

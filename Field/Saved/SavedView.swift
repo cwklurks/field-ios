@@ -23,6 +23,9 @@ struct SavedView: View {
     @State private var renaming: String?
     @State private var newName = ""
     @State private var swipes = SwipeWatch()
+    @State private var clearing = false
+    /// The copies kept for reading offline (Field/Offline).
+    private var offline: Offline { .shared }
     @Namespace private var slide
     @FocusState private var searching: Bool
 
@@ -35,6 +38,11 @@ struct SavedView: View {
                     .accessibilityIdentifier("saved.filter.all")
                 Chip(title: "Read later", detail: laterCount, chosen: chip == .readLater, slide: slide) { show(.readLater) }
                     .accessibilityIdentifier("saved.filter.later")
+                // Only once there's a copy to show under it.
+                if offline.shelf.count > 0 || chip == .offline {
+                    Chip(title: "Offline", chosen: chip == .offline, slide: slide) { show(.offline) }
+                        .accessibilityIdentifier("saved.filter.offline")
+                }
                 ForEach(store.saved.folders, id: \.self) { folder in
                     Chip(title: folder, chosen: chip == .folder(folder), slide: slide) { show(.folder(folder)) }
                         .accessibilityIdentifier("saved.filter.\(folder)")
@@ -49,6 +57,9 @@ struct SavedView: View {
             FolderPicker(folders: store.saved.folders, current: page.folder) { folder in
                 store.move(page.id, to: folder)
             }
+        }
+        .confirmationDialog("Remove every offline copy? The pages stay saved.", isPresented: $clearing, titleVisibility: .visible) {
+            Button("Remove All", role: .destructive) { offline.removeCopies(of: Set(offline.shelf.copies.keys)) }
         }
         .alert("Rename folder", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("Name", text: $newName)
@@ -155,7 +166,10 @@ struct SavedView: View {
                 if !folders.isEmpty, !pages.isEmpty { label("Pages") }
                 ForEach(Array(pages.enumerated()), id: \.element.id) { index, page in
                     // A tap while another row's actions are open only closes them.
-                    PageRow(page: page) { if !swipes.wasOpen { onOpen(page.url) } }
+                    PageRow(page: page, copy: offline.shelf.copy(for: page.id),
+                            bytes: filter == .offline ? offline.shelf.bytes(for: page.id) : nil) {
+                        if !swipes.wasOpen { onOpen(page.url) }
+                    }
                         .swipeWatch(swipes)
                         .swipeActions(edge: .leading, allowsFullSwipe: true) {
                             Button(page.starred ? "Unstar" : "Star", systemImage: page.starred ? "star.slash" : "star") {
@@ -174,6 +188,7 @@ struct SavedView: View {
                         .accessibilityIdentifier("saved.row.\(index)")
                         .row()
                 }
+                if filter == .offline, !pages.isEmpty { storage }
             }
         }
         .listStyle(.plain)
@@ -196,8 +211,36 @@ struct SavedView: View {
         .accessibilityIdentifier("saved.list")
     }
 
+    /// What the copies take, and the way to have it back.
+    private var storage: some View {
+        HStack {
+            Text("\(offline.shelf.count == 1 ? "1 copy" : "\(offline.shelf.count) copies") · \(OfflineCopy.size(offline.shelf.bytes))")
+                .ramp(.caption)
+                .foregroundStyle(Palette.muted)
+            Spacer()
+            Button("Remove All") { clearing = true }
+                .buttonStyle(.plain)
+                .ramp(.caption)
+                .foregroundStyle(Palette.muted)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+                .accessibilityIdentifier("saved.offline.clear")
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .accessibilityIdentifier("saved.offline.storage")
+        .row()
+        .listRowSeparator(.hidden)
+    }
+
     @ViewBuilder private func menu(for page: SavedPage) -> some View {
         Button("Open", systemImage: "arrow.up.forward") { onOpen(page.url) }
+        if offline.shelf.has(page.id) {
+            Button("Open Offline Copy", systemImage: "arrow.down.circle") {
+                offline.prefer(page.id)
+                onOpen(page.url)
+            }
+        }
         Button(page.starred ? "Unstar" : "Star", systemImage: page.starred ? "star.slash" : "star") {
             store.star(page.id, !page.starred)
         }
@@ -207,6 +250,21 @@ struct SavedView: View {
                 Button(folder) { store.move(page.id, to: folder) }
             }
             Button("New Folder…", systemImage: "folder.badge.plus") { moving = page }
+        }
+        if offline.shelf.has(page.id) {
+            Button {
+                offline.removeCopies(of: [page.id])
+            } label: {
+                Text("Remove Offline Copy")
+                Text(OfflineCopy.size(offline.shelf.bytes(for: page.id)))
+                Image(systemName: "xmark.circle")
+            }
+        } else {
+            // Opening the page is what makes its copy.
+            Button("Keep Offline Copy", systemImage: "arrow.down.circle") {
+                offline.want(page.id)
+                onOpen(page.url)
+            }
         }
         Button("Delete", systemImage: "trash", role: .destructive) { store.remove(page.id) }
     }
@@ -232,6 +290,7 @@ struct SavedView: View {
         case .all: base = store.saved.pages
         case .readLater: base = store.saved.readLater
         case .folder(let name): base = store.saved.pages(in: name)
+        case .offline: base = store.saved.pages.filter { offline.shelf.has($0.id) }
         }
         return store.saved.search(text, among: base)
     }
@@ -247,6 +306,7 @@ struct SavedView: View {
         case .all: return "Nothing saved yet."
         case .readLater: return "Nothing to read later."
         case .folder: return "Nothing in this folder."
+        case .offline: return "Nothing kept offline."
         }
     }
 
@@ -267,10 +327,16 @@ struct SavedView: View {
 enum SavedFilter: Hashable {
     case all, readLater
     case folder(String)
+    /// The pages with a copy on the phone.
+    case offline
 }
 
 private struct PageRow: View {
     let page: SavedPage
+    /// Its copy on the phone, if it has one.
+    var copy: OfflineCopy?
+    /// What the copy takes, where that's what the list is about.
+    var bytes: Int?
     let open: () -> Void
 
     @ScaledMetric(relativeTo: .callout) private var mark: CGFloat = 32
@@ -284,10 +350,13 @@ private struct PageRow: View {
                     Text(page.title)
                         .ramp(.row)
                         .foregroundStyle(Palette.ink)
-                        .lineLimit(1)
+                        .lineLimit(2)
                     HStack(spacing: 6) {
                         Text(page.host)
-                        if let folder = page.folder {
+                        if let bytes {
+                            Text("·")
+                            Text(OfflineCopy.size(bytes))
+                        } else if let folder = page.folder {
                             Text("·")
                             Text(folder)
                         }
@@ -297,17 +366,25 @@ private struct PageRow: View {
                     .lineLimit(1)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                // Unread, starred, then kept offline; the Offline list,
+                // where every one is, leaves that last mark out.
+                if page.isUnread {
+                    Circle()
+                        .fill(Palette.ink.opacity(0.55))
+                        .frame(width: 6, height: 6)
+                        .accessibilityLabel("Not read")
+                }
                 if page.starred {
                     Image(systemName: "star.fill")
                         .ramp(.glyph)
                         .foregroundStyle(Palette.muted)
                         .accessibilityLabel("Starred")
                 }
-                if page.isUnread {
-                    Circle()
-                        .fill(Palette.ink.opacity(0.55))
-                        .frame(width: 6, height: 6)
-                        .accessibilityLabel("Not read")
+                if copy != nil, bytes == nil {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .ramp(.glyph)
+                        .foregroundStyle(Palette.muted)
+                        .accessibilityLabel("Available offline")
                 }
             }
             .padding(.horizontal, 12)
@@ -333,10 +410,7 @@ private struct FolderRow: View {
                 Text(name).ramp(.row).lineLimit(1)
                 Spacer()
                 Text("\(count)").ramp(.caption).foregroundStyle(Palette.muted)
-                Image(systemName: "chevron.right")
-                    .ramp(.glyph)
-                    .fontWeight(.semibold)
-                    .foregroundStyle(Palette.faint)
+                Chevron()
             }
             .padding(.horizontal, 12)
             .frame(minHeight: 48)

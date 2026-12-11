@@ -24,6 +24,12 @@ struct TroubleTests {
     /// page that became a download: neither is a failure.
     @Test func notFailures() {
         #expect(Trouble.message(for: error(NSURLErrorCancelled)) == nil)
-        #expect(Trouble.message(for: error(102, "WebKitErrorDomain")) == nil)
+        #expect(Trouble.message(for: error(102, "WebKitErrorDomain"), download: true) == nil)
+    }
+
+    /// The same 102 with no download behind it is a page that didn't load.
+    @Test func aLoadInterruptedForNothingIsAFailure() {
+        #expect(Trouble.message(for: error(102, "WebKitErrorDomain")) == "The page didn't load.")
+        #expect(Trouble.message(for: error(NSURLErrorTimedOut), download: true) == "The site took too long to answer.")
     }
 }

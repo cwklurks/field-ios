@@ -128,13 +128,20 @@ enum PrivateWeb {
 
     /// Private's Add to Photos, which asks first.
     static let saveImage = UIAction.Identifier("field.private.saveImage")
+    static let newTab = UIAction.Identifier("field.private.newTab")
 
     /// WebKit's menu, less what would leave Private without asking: open in
     /// another app or in Safari, and Safari's Reading List. Add to Photos
     /// becomes one that asks (`save`). Share and Copy stay; the limits
-    /// screen says those leave.
-    static func menu(from suggested: [UIMenuElement], save: @escaping () -> Void) -> [UIMenuElement] {
-        suggested.compactMap { element in
+    /// screen says those leave. A web link opens in a new private tab
+    /// (`openTab`), first; never in WebKit's new window, which Field refuses.
+    static func menu(
+        from suggested: [UIMenuElement],
+        link: URL? = nil,
+        openTab: @escaping (URL) -> Void = { _ in },
+        save: @escaping () -> Void
+    ) -> [UIMenuElement] {
+        let webKits: [UIMenuElement] = suggested.compactMap { element in
             if let menu = element as? UIMenu {
                 return menu.replacingChildren(self.menu(from: menu.children, save: save))
             }
@@ -142,7 +149,9 @@ enum PrivateWeb {
             switch action.identifier.rawValue {
             case let id where id.hasPrefix("WKElementActionTypeOpenInExternalApplication"),
                  let id where id.hasPrefix("WKElementActionTypeOpenInDefaultBrowser"),
-                 let id where id.hasPrefix("WKElementActionTypeAddToReadingList"):
+                 let id where id.hasPrefix("WKElementActionTypeAddToReadingList"),
+                 let id where id.hasPrefix("WKElementActionTypeOpenInNewWindow"),
+                 let id where id.hasPrefix("WKElementActionTypeOpenInNewTab"):
                 return nil
             case let id where id.hasPrefix("WKElementActionTypeSaveImage"):
                 return UIAction(title: action.title, image: action.image, identifier: saveImage) { _ in save() }
@@ -150,6 +159,10 @@ enum PrivateWeb {
                 return action
             }
         }
+        guard let link = LinkMenu.opens(link) else { return webKits }
+        let open = UIAction(title: "Open in New Private Tab", image: UIImage(systemName: "plus.square.on.square"),
+                            identifier: newTab) { _ in openTab(link) }
+        return [open] + webKits
     }
 
     /// The toast before a link opens another app, from a private tab.
@@ -160,8 +173,8 @@ enum PrivateWeb {
 
 /// Stands in front of a private tab as its web view's UI delegate: the
 /// long-press menu is Private's, everything else goes to the tab. Only a
-/// private web view has one, since a delegate that answers the menu at all
-/// decides it, and everyday tabs keep WebKit's own.
+/// private web view has one; an everyday tab answers the menu itself
+/// (LinkMenu).
 final class PrivateUIDelegate: NSObject, WKUIDelegate {
     nonisolated(unsafe) private weak var tab: (NSObject & WKUIDelegate)?
     private let menu: (WKContextMenuElementInfo, WKWebView) -> UIContextMenuConfiguration?

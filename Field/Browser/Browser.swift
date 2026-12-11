@@ -7,6 +7,8 @@ import UIKit
 @MainActor @Observable final class Browser {
     let history: HistoryStore
     let saved: SavedStore
+    /// A study block that asks off-topic pages to wait (Field/Focus).
+    let focus: Focus
     /// Your tabs, kept from one launch to the next.
     let everyday: Tabs
     let privateSpace = PrivateSpace()
@@ -19,6 +21,8 @@ import UIKit
     var tab: Tab { tabs.current }
     let bar = BarState()
     let toaster = Toaster()
+    /// Saving battery, following Low Power Mode (Field/Power).
+    @ObservationIgnored let power: Power
     /// Links from other apps, held until the browser has started.
     let arrivals = Arrivals()
     /// The whole page, as a file to share or the screenshot's Full Page (Field/Capture).
@@ -45,10 +49,12 @@ import UIKit
 
     /// `restoring` false starts from one blank tab and keeps no session:
     /// the unit tests, which mustn't read the simulator's.
-    init(restoring: Bool = true) {
+    init(restoring: Bool = true, power: Power = .shared) {
+        self.power = power
         capture = Capture(page: { nil }, announce: { [toaster] in toaster.show($0) })
         history = HistoryStore(directory: URL.applicationSupportDirectory.appending(path: "Field", directoryHint: .isDirectory))
         saved = SavedStore(directory: URL.applicationSupportDirectory.appending(path: "Field", directoryHint: .isDirectory))
+        focus = Focus(directory: restoring ? URL.applicationSupportDirectory.appending(path: "Field", directoryHint: .isDirectory) : nil)
         // The last session, or with `-FieldOpen <url>` or `-FieldSeedTabs N`
         // the perf tests' tabs. A blank tab is the field, ready to type in.
         everyday = restoring
@@ -58,11 +64,23 @@ import UIKit
         everyday.offer = { [toaster] in toaster.show($0, offering: $1) }
         everyday.committed = { [bar] in bar.expand() }
         everyday.openField = { [weak self] in self?.openField() }
-        everyday.finished = { [saved] in saved.opened($0) }
+        everyday.finished = { [saved, weak everyday] url in
+            saved.opened(url)
+            // A saved page with no copy on the phone yet gets one (Field/Offline).
+            if let tab = everyday?.all.first(where: { $0.url == url }) { Offline.shared.keepIfSaved(tab) }
+        }
+        wireFocus()
+        everyday.tidy = AutoTidy(tabs: everyday)
+        everyday.readLater = { [saved, toaster] url, title in
+            saved.save(url, title: title)
+            toaster.show("Saved to Read later.")
+        }
         capture.page = { [weak self] in self?.tab }
         capture.isPrivate = { [weak self] in self?.privately ?? false }
         arrivals.open = { [weak self] in self?.open(incoming: $0) }
         arrivals.announce = { [toaster] in toaster.show($0) }
+        everyday.power = power
+        power.changed = { [weak self] _ in self?.powerChanged() }
     }
 
     /// A blank tab, not yet started: the surface is the field from the first
@@ -86,8 +104,20 @@ import UIKit
             warmUpWhenQuiet()
         }
         Task { await history.load() }
-        Task { await saved.load() }
+        Task {
+            await saved.load()
+            await Offline.shared.load(for: saved)
+        }
+        Task { await focus.load() }
         arrivals.restored()
+        // Not over the welcome, where the first launch has enough to say,
+        // and a moment in, once the page has come up and eyes have landed.
+        if UserDefaults.standard.bool(forKey: "welcomed") {
+            Task { [weak self] in
+                try? await Task.sleep(for: .seconds(1))
+                self?.tellSaving()
+            }
+        }
         // Launched before the phone's first unlock, the file can't be read
         // yet; try again once it can, until a load has worked.
         unlocked = NotificationCenter.default.addObserver(
@@ -142,7 +172,8 @@ import UIKit
         waiting = Task { [weak self] in
             while let due = self?.warmUp.due, self?.tab.web == nil {
                 if self?.warmUp.isDue(at: .now) == true {
-                    self?.tab.build()
+                    // Saving battery, nothing is built ahead: Return builds it.
+                    if self?.power.saving == false { self?.tab.build() }
                     break
                 }
                 try? await Task.sleep(until: due)
@@ -160,7 +191,9 @@ import UIKit
         Task {
             await history.flush()
             await saved.flush()
+            await focus.flush()
             await everyday.flush()
+            await everyday.snapshots.flushPictures().value
             UIApplication.shared.endBackgroundTask(task)
         }
     }

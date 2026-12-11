@@ -25,7 +25,15 @@ struct BrowserView: View {
             }) {
                 // Straight from the tap, not from inside SwiftUI's next update.
                 browser.settingsShown = true
-                SettingsSheet.present(browser.history) { browser.settingsShown = false }
+                SettingsSheet.present(browser.history, open: { url in
+                    // As from Saved: in the tab on screen, whose card grows into the page.
+                    browser.go(to: url)
+                    browser.hideTabs()
+                }, cleared: {
+                    browser.everyday.forgetClosed()
+                    // The page each PDF was left on is history too.
+                    PDFPlaceStore.shared.forget()
+                }) { browser.settingsShown = false }
             }
                 // Edge to edge, under the status bar too, as in Safari: the
                 // page is one surface from top to bottom.
@@ -42,6 +50,9 @@ struct BrowserView: View {
             }
             // Private is always dark, but only what belongs to it.
             .environment(\.colorScheme, browser.privately ? .dark : colorScheme)
+
+            // An off-topic page, asked whether it can wait.
+            FocusPrompt(browser: browser)
 
             // Over the grid too, where Tidy's and the stale tabs' Undo are.
             Toast(toaster: browser.toaster)

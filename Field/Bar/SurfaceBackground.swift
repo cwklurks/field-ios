@@ -12,6 +12,14 @@ final class SurfaceBackground: UIView {
     var radius: CGFloat = 0 {
         didSet { shape() }
     }
+    /// Colours of its own in place of Palette's ground, ink and raised:
+    /// Reader's Paper and Night, whose pill sits on their page.
+    var colours: (ground: UIColor, ink: UIColor, raised: UIColor)? {
+        didSet {
+            painted = nil
+            paint()
+        }
+    }
 
     private var glass: UIVisualEffectView?
     /// Marks a glass on its way out after a change of tone.
@@ -107,7 +115,7 @@ final class SurfaceBackground: UIView {
         }
         if let old = glass {
             let effect = UIGlassEffect(style: .regular)
-            effect.tintColor = Palette.UI.ground.resolvedColor(with: traits).withAlphaComponent(0.6)
+            effect.tintColor = (colours?.ground ?? Palette.UI.ground).resolvedColor(with: traits).withAlphaComponent(0.6)
             // A new view in the new tone, not the old one changed: glass
             // changed in place keeps its old look for a few frames, and a
             // field opening into Private rose light.
@@ -132,12 +140,12 @@ final class SurfaceBackground: UIView {
             self.glass = glass
             frost?.effect = traits.userInterfaceStyle == .dark ? UIBlurEffect(style: .systemUltraThinMaterialDark) : nil
         }
-        edge?.layer.borderColor = Palette.UI.ink.resolvedColor(with: traits).withAlphaComponent(0.1).cgColor
+        edge?.layer.borderColor = (colours?.ink ?? Palette.UI.ink).resolvedColor(with: traits).withAlphaComponent(0.1).cgColor
         if let far, let near {
             // Lifted by shadows in light; in dark there's nothing darker for
             // a shadow to fall on, so the raised grey does the lifting.
             let light = traits.userInterfaceStyle != .dark
-            let raised = Palette.UI.raised.resolvedColor(with: traits)
+            let raised = (colours?.raised ?? Palette.UI.raised).resolvedColor(with: traits)
             for (view, shadow) in [(far, Lift.field.far), (near, Lift.field.near)] {
                 view.backgroundColor = raised
                 view.layer.shadowColor = UIColor.black.cgColor
@@ -146,7 +154,7 @@ final class SurfaceBackground: UIView {
                 view.layer.shadowOffset = CGSize(width: 0, height: shadow.y)
             }
             near.layer.borderWidth = 1
-            near.layer.borderColor = Palette.UI.ink.resolvedColor(with: traits).withAlphaComponent(0.08).cgColor
+            near.layer.borderColor = (colours?.ink ?? Palette.UI.ink).resolvedColor(with: traits).withAlphaComponent(0.08).cgColor
         }
     }
 }

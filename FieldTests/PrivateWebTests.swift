@@ -192,7 +192,8 @@ import WebKit
         #expect(wrapper.responds(to: create))
         #expect(wrapper.responds(to: menu))
         #expect(wrapper.forwardingTarget(for: create) as AnyObject === tab)
-        #expect(!wrapper.responds(to: #selector(WKUIDelegate.webViewDidClose(_:))))
+        #expect(wrapper.responds(to: #selector(WKUIDelegate.webViewDidClose(_:))))
+        #expect(!wrapper.responds(to: #selector(WKUIDelegate.webView(_:showLockdownModeFirstUseMessage:completionHandler:))))
     }
 
     @Test func leavingSaysItLeavesPrivate() {

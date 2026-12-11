@@ -43,6 +43,16 @@ enum TidySheets {
         }
     }
 
+    /// Automatic Tidy's offer, in the same preview: one group, already whole,
+    /// so nothing streams in. `applied` hears what was chosen, before the
+    /// grid regroups.
+    static func show(offer: TidyGroup, tabs: [TabInfo], flow: TidyFlow, applied: @escaping ([TidyGroup]) -> Void) {
+        let draft = TidyDraft(tabs: tabs)
+        draft.receive(TidySuggestion(groups: [offer], engine: .rules, done: true))
+        // A few tabs take half the screen, and the grid they're in stays in view.
+        present(draft, flow: flow, short: offer.ids.count <= 4, applied: applied)
+    }
+
     /// "Add similar tabs" to `group`, which has `members`, from `loose`.
     static func showSimilar(to group: Session.Group, members: [TabInfo], among loose: [TabInfo],
                             flow: TidyFlow, engine: TidyEngine = .shared) {
@@ -82,13 +92,18 @@ enum TidySheets {
     }
 
     @discardableResult
-    private static func present(_ draft: TidyDraft, flow: TidyFlow) -> Bool {
+    private static func present(_ draft: TidyDraft, flow: TidyFlow, short: Bool = false,
+                                applied: @escaping ([TidyGroup]) -> Void = { _ in }) -> Bool {
         let host = prepared()
         guard host.presentingViewController == nil, let top else { return false }
+        host.sheetPresentationController?.detents = short ? [.medium(), .large()] : [.large()]
+        // A grabber only where there are two heights to drag between.
+        host.sheetPresentationController?.prefersGrabberVisible = short
         reading?.cancel()
         let apply = { [weak host] in
             // The sheet goes and the grid regroups in the same moment.
             host?.dismiss(animated: true)
+            applied(draft.chosen)
             flow.apply(draft)
         }
         #if DEBUG

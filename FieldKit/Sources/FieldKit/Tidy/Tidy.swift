@@ -267,7 +267,7 @@ public enum Tidy {
         History.known.first { $0.0 == site }?.1 ?? site
     }
 
-    private static func cap(_ name: String) -> String {
+    static func cap(_ name: String) -> String {
         let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.count <= nameLimit ? trimmed : String(trimmed.prefix(nameLimit))
     }

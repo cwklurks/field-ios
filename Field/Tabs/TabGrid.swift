@@ -550,7 +550,8 @@ final class TabGrid: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
                 reflow(from: before)
             }
         }
-        return [UIMenu(title: "Recently Closed", options: .displayInline, children: items)]
+        let all = ClosedShelf.action(for: tabs, title: "Show All")
+        return [UIMenu(title: "Recently Closed", options: .displayInline, children: items + [all].compactMap { $0 })]
     }
 
     // MARK: - groups
@@ -652,14 +653,16 @@ final class TabGrid: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     /// again only when what it says changes. Never over Private's tabs.
     private func showStale() {
         let found = tabs.space == nil ? StaleTabs.find(tabs.all.map(\.staleEntry), current: tabs.current.id) : nil
-        let line = found.flatMap(StaleTabs.line)
+        // Automatic Tidy's offer of a group comes first, when there is one.
+        let offer = tabs.tidy?.banner()
+        let line = offer?.key ?? found.flatMap(StaleTabs.line)
         guard line != bannerLine else { return }
         bannerLine = line
         banner?.removeFromSuperview()
         banner = nil
         guard let line, let found else { return setNeedsLayout() }
         let ids = Set(found.all)
-        let banner = StaleBanner.hosted(line: line, onReview: { [weak self] in
+        let banner = offer?.make() ?? StaleBanner.hosted(line: line, onReview: { [weak self] in
             guard let self else { return }
             let infos = tabs.all.filter { ids.contains($0.id) }.compactMap(\.info)
             TidySheets.showStale(infos, line: line) { [weak self] chosen in self?.closeStale(Set(chosen)) }
@@ -667,6 +670,7 @@ final class TabGrid: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         banner.alpha = row.alpha
         insertSubview(banner, belowSubview: row)
         self.banner = banner
+        GridBanner.arrive(banner, with: row)
         setNeedsLayout()
     }
 
@@ -679,7 +683,7 @@ final class TabGrid: UIView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
         let undo = tabs.close(all: gone)
         reflow(from: before)
         let n = gone.count
-        tabs.offer("Closed \(n) \(n == 1 ? "tab" : "tabs")", Toaster.Offer(title: "Undo") { [weak self] in
+        tabs.offer("Closed \(n) \(n == 1 ? "tab" : "tabs").", Toaster.Offer(title: "Undo") { [weak self] in
             guard let self else { return }
             let before = order
             undo()

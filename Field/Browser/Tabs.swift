@@ -1,6 +1,7 @@
 import FieldKit
 import SwiftUI
 import UIKit
+import WebKit
 import os
 
 /// Every tab, which one is on screen, and what was closed. Most tabs are
@@ -16,6 +17,9 @@ import os
     /// Where a tab opened beside this one is going, while it slides in:
     /// the bar says it at once, as Go does, not the old tab's host.
     private(set) var arriving: URL?
+    /// A window's tab on its way in (openWindow), until it lands or the
+    /// slide is called off.
+    @ObservationIgnored private weak var incoming: Tab?
     /// What the grid keeps just over its row (the stale banner), for a toast
     /// to sit above.
     var overRow: CGFloat = 0
@@ -26,6 +30,8 @@ import os
     @ObservationIgnored private(set) var closed = RecentlyClosed<Session.Entry>()
 
     @ObservationIgnored let snapshots: Snapshots
+    /// Where each tab was when its picture was taken (see SpotMarks).
+    @ObservationIgnored let spots = SpotMarks()
     @ObservationIgnored let store: SessionStore
     /// Draws all of this. Nil in the unit tests, where nothing moves.
     @ObservationIgnored weak var stage: Stage?
@@ -33,11 +39,16 @@ import os
     @ObservationIgnored weak var space: PrivateSpace? {
         didSet { all.forEach { $0.space = space } }
     }
+    /// Automatic Tidy, for your everyday tabs; Private's never have one.
+    @ObservationIgnored var tidy: AutoTidy?
     /// Hooked up to every tab.
     @ObservationIgnored var announce: (String) -> Void = { _ in }
     @ObservationIgnored var offer: (String, Toaster.Offer) -> Void = { _, _ in }
     @ObservationIgnored var committed: () -> Void = {}
     @ObservationIgnored var finished: (URL) -> Void = { _ in }
+    @ObservationIgnored var landed: (Tab, URL) -> Void = { _, _ in }
+    /// A link kept for later from a tab's long-press menu.
+    @ObservationIgnored var readLater: (URL, String) -> Void = { _, _ in }
     /// A new blank tab is shown and wants the field.
     @ObservationIgnored var openField: () -> Void = {}
     /// The bar, which only the Stage fades, as the grid comes and goes (see
@@ -52,6 +63,9 @@ import os
     }
     /// The first frame is up, and tabs may be woken (see Browser.start).
     @ObservationIgnored var started = false
+    /// Saving battery makes the sleep policy stricter (Sleep).
+    @ObservationIgnored var power = Power.shared
+    @ObservationIgnored private var idling: Task<Void, Never>?
 
     @ObservationIgnored private let history: HistoryStore
     @ObservationIgnored private var observers: [any NSObjectProtocol] = []
@@ -130,6 +144,7 @@ import os
     /// Tidy's Apply, Undo or Ungroup: every tab's group at once. A group
     /// left with no tabs goes; the grid moves its cards into place.
     func regroup(_ grouping: Session.Grouping) {
+        tidy?.regrouping(to: grouping)
         let known = Set(grouping.groups.map(\.id))
         for tab in all { tab.group = grouping.membership[tab.id].flatMap { known.contains($0) ? $0 : nil } }
         let used = Set(all.compactMap(\.group))
@@ -198,6 +213,7 @@ import os
     /// its way) leaves what's there.
     func heading(by step: Int) {
         arriving = step == 0 ? nil : neighbour(by: step)?.url ?? arriving
+        if step == 0 { incoming = nil }
     }
 
     // MARK: - the list
@@ -206,8 +222,11 @@ import os
     /// web view, waking it if it sleeps.
     func select(_ tab: Tab) {
         arriving = nil
+        incoming = nil
         guard tab !== current else { return }
         current.visible = false
+        // Last on screen now, which is what the idle time counts from.
+        current.seen = .now
         current = tab
         tab.show()
         changed()
@@ -235,6 +254,25 @@ import os
         changed()
         arriving = url
         switchTab(by: 1)
+    }
+
+    /// A window `opener`'s page opened on a tap (a sign-in): a tab beside
+    /// it, sliding in as if swiped to, around the web view WebKit asked
+    /// for. That's made now, with WebKit's configuration, which is what
+    /// ties the two pages together. Nil, and no tab, unless its page is the
+    /// one on screen and at rest: a second window from the same tap isn't.
+    func openWindow(from opener: Tab, with configuration: WKWebViewConfiguration, heading url: URL?) -> WKWebView? {
+        guard opener === current, !gridShown, incoming == nil else { return nil }
+        let tab = Tab(history: history)
+        wire(tab)
+        tab.opener = opener
+        tab.build(with: configuration)
+        all.insert(tab, at: index + 1)
+        changed()
+        arriving = url?.host() == nil ? nil : url
+        incoming = tab
+        switchTab(by: 1)
+        return tab.web
     }
 
     func close(_ tab: Tab) {
@@ -268,6 +306,7 @@ import os
             snapshots.remove(tab.id)
         } else if let dropped = closed.push(tab.entry, at: i), !keepingPictures {
             snapshots.remove(dropped.id)
+            spots.forget(dropped.id)
         }
         tab.sleep()
         tab.visible = false
@@ -278,10 +317,18 @@ import os
             all = [blank]
         }
         if tab === current {
-            current = all[min(i, all.count - 1)]
+            // A window goes back to the page that opened it, if that's still here.
+            current = all.first { $0 === tab.opener } ?? all[min(i, all.count - 1)]
             current.show()
         }
         changed()
+    }
+
+    /// Clear History: closed tabs can no longer be reopened, and their
+    /// pictures go with them.
+    func forgetClosed() {
+        for entry in closed.items { snapshots.remove(entry.id) }
+        closed = RecentlyClosed(cap: closed.cap)
     }
 
     /// A closed tab (the last, unless `position` in `closed.items` says
@@ -296,6 +343,7 @@ import os
         wire(tab)
         all.insert(tab, at: min(last.index, all.count))
         select(tab)
+        spots.restore(tab)
         return tab
     }
 
@@ -313,8 +361,24 @@ import os
         tab.announce = { [weak self] in self?.announce($0) }
         tab.offer = { [weak self] in self?.offer($0, $1) }
         tab.openTab = { [weak self] in self?.openBeside($0) }
+        tab.openBehind = { [weak self] in self?.openBehind($0) }
+        tab.readLater = { [weak self] in self?.readLater($0, $1) }
+        tab.openWindow = { [weak self, weak tab] configuration, url in
+            guard let self, let tab else { return nil }
+            return self.openWindow(from: tab, with: configuration, heading: url)
+        }
+        tab.closed = { [weak self, weak tab] in
+            guard let self, let tab else { return }
+            // Still on its way in: the slide turns back, as if caught.
+            if tab === self.incoming { self.switchTab(by: 0) }
+            self.close(tab)
+        }
         tab.committed = { [weak self] in self?.committed() }
-        tab.finished = { [weak self] in self?.finished($0) }
+        tab.finished = { [weak self, weak tab] in
+            self?.finished($0)
+            if let tab { self?.tidy?.settled(tab) }
+        }
+        tab.landed = { [weak self] in self?.landed($0, $1) }
         tab.changed = { [weak self] in self?.changed() }
     }
 
@@ -329,6 +393,7 @@ import os
 
     /// Takes the tab's picture for its card, the carousel and its wake.
     func capture(_ tab: Tab) {
+        Task { await spots.note(tab) }
         Task {
             guard let image = await tab.snapshot(width: Snapshots.width) else { return }
             snapshots.put(image, for: tab.id)
@@ -342,7 +407,8 @@ import os
         let candidates = all.map {
             Sleep.Tab(id: $0.id, seen: $0.seen, awake: $0.web != nil, held: $0.held)
         }
-        let ids = Sleep.toSleep(candidates, active: current.id, pressure: pressure)
+        let ids = Sleep.toSleep(candidates, active: current.id, pressure: pressure, saving: power.saving)
+        sleepWhenIdle(candidates)
         for id in ids {
             guard let tab = all.first(where: { $0.id == id }) else { continue }
             Task {
@@ -350,6 +416,24 @@ import os
                 tab.sleep()
             }
         }
+    }
+
+    /// Saving battery: looks again once the next awake tab has been off
+    /// screen too long, and only then.
+    private func sleepWhenIdle(_ candidates: [Sleep.Tab]) {
+        idling?.cancel()
+        guard let due = Sleep.nextIdle(candidates, active: current.id, saving: power.saving) else { return }
+        idling = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(max(0, due.timeIntervalSinceNow) + 0.5))
+            guard !Task.isCancelled else { return }
+            self?.sleepIdle(.normal)
+        }
+    }
+
+    /// Saving battery started or stopped (Browser).
+    func powerChanged() {
+        sleepIdle(.normal)
+        if !power.saving { snapshots.flushPictures() }
     }
 
     private func memoryShort() {
@@ -372,7 +456,12 @@ import os
             var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
             seedColour(i).getRed(&r, green: &g, blue: &b, alpha: &a)
             let rgb = "rgb(\(Int(r * 255)),\(Int(g * 255)),\(Int(b * 255)))"
-            let html = "<meta name=viewport content='width=device-width'><body style='margin:0;background:\(rgb)'><h1 style='margin:0;padding:96px 24px 0;font:600 34px -apple-system'>Tab \(i + 1)</h1>"
+            var html = "<meta name=viewport content='width=device-width'><body style='margin:0;background:\(rgb)'><h1 style='margin:0;padding:96px 24px 0;font:600 34px -apple-system'>Tab \(i + 1)</h1>"
+            // `-FieldSeedBusy YES`: each page ticks as a live score or an ad
+            // does, so the power tour has something awake tabs keep doing.
+            if UserDefaults.standard.bool(forKey: "FieldSeedBusy") {
+                html += "<p id=n style='padding:0 24px;font:17px -apple-system'></p><script>let n=0;setInterval(()=>{document.getElementById('n').textContent=++n},100)</script>"
+            }
             let url = "data:text/html," + (html.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")
             return Session.Entry(url: url, title: "Seeded tab \(i + 1)")
         }
@@ -430,5 +519,17 @@ import os
                 withAttributes: [.font: UIFont.systemFont(ofSize: 17, weight: .semibold)]
             )
         }
+    }
+
+    // MARK: - the long-press menu
+
+    /// A link opened behind this tab, beside it: it stays asleep, with
+    /// only its address, until it's shown.
+    func openBehind(_ url: URL) {
+        let tab = Tab(history: history)
+        wire(tab)
+        tab.load(url)
+        all.insert(tab, at: index + 1)
+        changed()
     }
 }

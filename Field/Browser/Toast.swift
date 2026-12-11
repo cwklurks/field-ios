@@ -1,8 +1,9 @@
 // Adapted from Search by Office Commun (github.com/driceroland/Search), MIT License. See NOTICE.md.
 import SwiftUI
 
-/// One sentence at a time, gone after 1.7 seconds. A new one replaces the old
-/// and starts the clock again.
+/// One sentence at a time, ending in a full stop, gone after 1.7 seconds or
+/// longer for a longer one. A new one replaces the old and starts the clock
+/// again.
 @MainActor @Observable final class Toaster {
     private(set) var text: String?
     /// The one thing to do about it, if there is one: "Open".
@@ -14,6 +15,12 @@ import SwiftUI
         let perform: () -> Void
     }
 
+    /// Long enough to read: 1.7 s for a few words, up to 3.2 s.
+    static func reading(_ text: String) -> Double {
+        let words = Double(text.split(separator: " ").count)
+        return min(3.2, max(1.7, 0.9 + 0.22 * words))
+    }
+
     /// With an offer it stays long enough to reach for.
     func show(_ text: String, offering offer: Offer? = nil) {
         withAnimation(Motion.calm(Motion.settle)) {
@@ -22,7 +29,7 @@ import SwiftUI
         }
         hush?.cancel()
         hush = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(offer == nil ? 1.7 : 4))
+            try? await Task.sleep(for: .seconds(offer == nil ? Self.reading(text) : 4))
             guard !Task.isCancelled else { return }
             self?.hide()
         }

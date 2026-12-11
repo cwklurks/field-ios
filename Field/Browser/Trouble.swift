@@ -28,14 +28,16 @@ struct Trouble: View {
     }
 
     /// The sentence for a failed load, or nil when it isn't a failure.
-    static func message(for error: Error) -> String? {
+    /// `download`: the page has just become a download (Downloads.took).
+    static func message(for error: Error, download: Bool = false) -> String? {
         let error = error as NSError
         // Cancelled is what a redirect, a stopped load or a second tap in
         // quick succession looks like from here.
         guard error.code != NSURLErrorCancelled else { return nil }
         // WebKit ends a page that turned into a download with "frame load
-        // interrupted" (102) while the file goes on arriving.
-        guard !(error.domain == "WebKitErrorDomain" && error.code == 102) else { return nil }
+        // interrupted" (102) while the file goes on arriving. With no
+        // download behind it, the same error is a page that didn't load.
+        guard !(download && error.domain == "WebKitErrorDomain" && error.code == 102) else { return nil }
         switch error.code {
         case NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed:
             return "No site at that address."

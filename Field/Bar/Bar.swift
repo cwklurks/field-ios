@@ -39,6 +39,24 @@ final class BarContent: UIView {
     /// The address's text: the host, or the placeholder.
     let label = UILabel()
     private let ring = RingView()
+    /// Reader's mark after the host, once the page reads as an article: a
+    /// tap opens Reader. Where the ring was, which has gone by then.
+    let reader = UIButton(type: .custom)
+    private let readerMark = UIImageView()
+    var readable = false {
+        didSet {
+            guard readable != oldValue else { return }
+            SurfaceMotion.animate(.quick) { self.readerMark.alpha = self.readable ? 1 : 0 }
+            readerReachable()
+        }
+    }
+    private var collapsed = false
+
+    /// Tappable, and there for VoiceOver, only while it shows.
+    private func readerReachable() {
+        reader.isUserInteractionEnabled = readable && !collapsed
+        reader.accessibilityElementsHidden = !readable || collapsed
+    }
     private let count = UILabel()
 
     /// The back button's long-press list, asked for when it opens.
@@ -51,6 +69,8 @@ final class BarContent: UIView {
     var reopenClosedTab: () -> Void = {}
     /// Whether there's a closed tab to reopen, asked for when the menu opens.
     var canReopen: () -> Bool = { false }
+    /// The closed tabs as cards (ClosedShelf); nil while there are none.
+    var closedMenu: () -> UIMenuElement? = { nil }
     /// How many tabs are open. What it reads is watched: the count changes
     /// with the tabs, and nothing else on the bar is redone for it.
     var tabCount: () -> Int = { 1 } {
@@ -62,8 +82,25 @@ final class BarContent: UIView {
     private(set) var blank = true
     /// A private tab: the Mac's mark before the host, quiet.
     var privately = false { didSet { if privately != oldValue { say(shown, again: true) } } }
+    /// Quiet is on for the page: its mark before the host, as quiet.
+    var quiet = false { didSet { if quiet != oldValue { say(shown, again: true) } } }
+    /// A Focus session is on: its mark before the host, as quiet (FocusMark).
+    var focusMark: FocusMark.State? { didSet { if focusMark != oldValue { say(shown, again: true) } } }
+    /// After the host, quieter: a PDF's page, "3 of 12". The host stays
+    /// first, so a PDF's own words never stand where the site's name does.
+    var note: String? { didSet { if note != oldValue { say(shown, again: true) } } }
     /// The last URL `say` was given.
     private var shown: URL?
+    /// The look the bar's ink is drawn in: the page's tone under glass.
+    /// Only what's drawn takes it, never the buttons, so their menus open
+    /// in the app's own look and not the page's.
+    var tone: UIUserInterfaceStyle = .unspecified {
+        didSet {
+            guard tone != oldValue else { return }
+            [label, ring, readerMark, count, back.imageView].forEach { $0?.overrideUserInterfaceStyle = tone }
+            paint()
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -93,7 +130,9 @@ final class BarContent: UIView {
                           for: [.touchUpInside, .touchUpOutside, .touchCancel, .touchDragExit])
 
         count.text = "1"
-        count.font = .systemFont(ofSize: UIFontMetrics(forTextStyle: .footnote).scaledValue(for: Ramp.label.size), weight: .medium)
+        // Grows with the text, up to what its 22 pt box holds.
+        count.font = .systemFont(ofSize: min(UIFontMetrics(forTextStyle: .footnote).scaledValue(for: Ramp.label.size), 16),
+                                 weight: .medium)
         count.textAlignment = .center
         count.layer.borderWidth = 1.5
         count.layer.cornerRadius = Radius.icon(22)
@@ -107,9 +146,17 @@ final class BarContent: UIView {
         tabs.accessibilityLabel = "Tabs"
         tabs.accessibilityIdentifier = "bar.tabs"
 
-        [back, address, tabs].forEach(addSubview)
+        readerMark.image = UIImage(systemName: "text.page", withConfiguration: UIImage.SymbolConfiguration(
+            font: .systemFont(ofSize: AddressField.font.pointSize * 0.8, weight: .medium)))
+        readerMark.contentMode = .center
+        readerMark.alpha = 0
+        reader.addSubview(readerMark)
+        reader.accessibilityLabel = "Show Reader"
+        reader.accessibilityIdentifier = "bar.reader"
+
+        [back, address, reader, tabs].forEach(addSubview)
         accessibilityIdentifier = "bar"
-        accessibilityElements = [back, address, tabs]
+        accessibilityElements = [back, address, reader, tabs]
         registerForTraitChanges([UITraitUserInterfaceStyle.self]) { (self: Self, _) in self.paint() }
         say(nil)
     }
@@ -142,19 +189,68 @@ final class BarContent: UIView {
         blank = url == nil
         shown = url
         guard again || address.accessibilityLabel != text else { return paint() }
-        // The mark goes with an address. A private new tab is plain to see,
+        // The marks go with an address. A private new tab is plain to see,
         // and the placeholder with the mark didn't fit, cut in its middle.
-        if privately, url != nil, let image = PrivateMark.image(pointSize: label.font.pointSize * 0.8, weight: .medium) {
-            let mark = NSTextAttachment(image: image.withTintColor(Palette.UI.muted, renderingMode: .alwaysOriginal))
-            let line = NSMutableAttributedString(attachment: mark)
-            line.append(NSAttributedString(string: "  " + text, attributes: [.font: label.font as Any]))
-            label.attributedText = line
-        } else {
-            label.text = text
-        }
+        label.attributedText = url == nil ? nil : line(text)
+        if url == nil { label.text = text }
         address.accessibilityLabel = text
+        let said = url == nil ? [] : [quiet ? "Quiet" : nil, focusMark != nil ? "Focus on" : nil,
+                                      note.map { $0.first?.isNumber == true ? "Page " + $0 : $0 }].compactMap { $0 }
+        address.accessibilityValue = said.isEmpty ? nil : said.joined(separator: ", ")
         paint()
         setNeedsLayout()
+    }
+
+    /// The host with its marks: Private, Quiet and Focus before it, a PDF's
+    /// page (or "Offline copy") after. The host is never cut for a mark:
+    /// where they don't all fit, Quiet's goes first, then Focus's. Private's
+    /// and the page stay, and a host still too long loses its start, so the
+    /// end of the domain stays. VoiceOver still hears every one.
+    private func line(_ host: String) -> NSAttributedString {
+        let size = label.font.pointSize * 0.8
+        let tinted = { (image: UIImage?) in
+            image.map { NSTextAttachment(image: $0.withTintColor(Palette.UI.muted, renderingMode: .alwaysOriginal)) }
+        }
+        var quiet = quiet
+        var focus = focusMark != nil
+        var text = host
+        let room = max(room - 120, 60) - 2 * Bar.addressPadding
+        while true {
+            let line = NSMutableAttributedString()
+            let marks = [privately ? tinted(PrivateMark.image(pointSize: size, weight: .medium)) : nil,
+                         quiet ? tinted(QuietMark.image(pointSize: size)) : nil,
+                         focus ? focusMark.map { FocusMark.attachment($0, beside: label.font) } : nil].compactMap { $0 }
+            for mark in marks {
+                line.append(NSAttributedString(attachment: mark))
+                line.append(NSAttributedString(string: "  ", attributes: [.font: label.font as Any]))
+            }
+            line.append(NSAttributedString(string: text, attributes: [.font: label.font as Any]))
+            if let noted { line.append(noted) }
+            guard self.room > 0, ceil(line.size().width) > room else { return line }
+            if quiet {
+                quiet = false
+            } else if focus {
+                focus = false
+            } else if text.count > 4 {
+                text = "…" + text.dropFirst(text.hasPrefix("…") ? 2 : 1)
+            } else {
+                return line
+            }
+        }
+    }
+
+    /// The bar's width unshrunk (BarGeometry's room), which the marks are
+    /// fitted to.
+    var room: CGFloat = 0 { didSet { if room != oldValue { say(shown, again: true) } } }
+
+    /// The note as it's drawn after the host.
+    private var noted: NSAttributedString? {
+        guard let note else { return nil }
+        let size = label.font.pointSize * 0.86
+        return NSAttributedString(string: "  " + note, attributes: [
+            .foregroundColor: Palette.UI.muted,
+            .font: UIFont.monospacedDigitSystemFont(ofSize: size, weight: .regular),
+        ])
     }
 
     private func paint() {
@@ -162,8 +258,9 @@ final class BarContent: UIView {
         label.textColor = blank ? Palette.UI.muted : ink
         back.tintColor = canGoBack ? ink : Palette.UI.faint
         count.textColor = ink
-        count.layer.borderColor = ink.resolvedColor(with: traitCollection).cgColor
+        count.layer.borderColor = ink.resolvedColor(with: traitCollection.modifyingTraits { if tone != .unspecified { $0.userInterfaceStyle = tone } }).cgColor
         ring.colour = Palette.UI.muted
+        readerMark.tintColor = ink
     }
 
     /// The address at its natural width, with its padding, untruncated.
@@ -192,6 +289,13 @@ final class BarContent: UIView {
         tabs.alpha = ends
         back.isUserInteractionEnabled = a < 0.5
         tabs.isUserInteractionEnabled = a < 0.5
+        // Just after the text, as the ring is, and gone with the ends.
+        let after = mid.x + (textWidth / 2 + 4) * g.scale
+        reader.frame = CGRect(x: after, y: mid.y - 22, width: 32, height: 44)
+        readerMark.frame = CGRect(x: 0, y: 0, width: 26, height: 44)
+        reader.alpha = ends
+        collapsed = a >= 0.5
+        readerReachable()
     }
 
     /// How wide the address's text is drawn, before any scaling.
@@ -213,6 +317,7 @@ final class BarContent: UIView {
                 self?.reopenClosedTab()
             })
         }
+        if let closed = closedMenu() { items.append(closed) }
         return items
     }
 

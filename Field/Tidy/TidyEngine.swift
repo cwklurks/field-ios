@@ -61,7 +61,7 @@ actor TidyEngine {
         Make groups of two or more tabs that belong together, like a trip being planned, \
         something being shopped for, or a subject being read about. \
         Name each group in 1 to 3 plain words, specific rather than general: \
-        "Lisbon trip" rather than "Travel". No emoji. \
+        "Lisbon trip" rather than "Travel". Capitalise only the first word and names. No emoji. \
         Put each tab number in one group at most, and leave out tabs that fit no group.
         """
 
@@ -111,43 +111,55 @@ actor TidyEngine {
             return yield(TidySuggestion(groups: [], engine: .rules, done: true))
         }
         guard let model = model() else {
-            return yield(TidySuggestion(groups: rules(tabs), engine: .rules, done: true))
+            return yield(TidySuggestion(groups: Self.shown(rules(tabs), tabs), engine: .rules, done: true))
         }
         let budget = await model.budget(instructions: Self.instructions)
         guard let batches = try? await Tidy.batches(tabs, budget: budget, count: { try await model.tokenCount($0) }) else {
-            return yield(TidySuggestion(groups: rules(tabs), engine: .rules, done: true))
+            return yield(TidySuggestion(groups: Self.shown(rules(tabs), tabs), engine: .rules, done: true))
         }
         var groups: [TidyGroup] = []
         var refused: [TabInfo] = []
         for batch in batches {
             guard !Task.isCancelled else { return }
-            await ask(model, batch, groups: &groups, refused: &refused, yield: yield)
+            await ask(model, batch, of: tabs, groups: &groups, refused: &refused, yield: yield)
         }
         guard !Task.isCancelled else { return }
         if !refused.isEmpty { groups = Tidy.merge(groups, rules(refused)) }
         // Every tab left for the rules is the rules' answer, whatever the
         // model said about being there.
         let answered = refused.count < tabs.count
-        yield(TidySuggestion(groups: Self.shown(groups), engine: answered ? .model : .rules, done: true))
+        yield(TidySuggestion(groups: Self.shown(groups, tabs), engine: answered ? .model : .rules, done: true))
     }
 
     /// Groups of one are kept while batches are read, since a group's other
     /// tabs may come in a later batch, but a group needs two to be shown.
-    private static func shown(_ groups: [TidyGroup]) -> [TidyGroup] {
-        groups.filter { $0.ids.count >= 2 }
+    /// Shown, every name is in one style, whichever engine wrote it
+    /// (Tidy.polish), and two that come out alike are one group.
+    static func shown(_ groups: [TidyGroup], _ tabs: [TabInfo]) -> [TidyGroup] {
+        let titles = Dictionary(tabs.map { ($0.id, $0.title) }, uniquingKeysWith: { first, _ in first })
+        var out: [TidyGroup] = []
+        for group in groups where group.ids.count >= 2 {
+            let name = Tidy.polish(group.name, titles: group.ids.compactMap { titles[$0] })
+            if let i = out.firstIndex(where: { $0.name.lowercased() == name.lowercased() }) {
+                out[i].ids += group.ids
+            } else {
+                out.append(TidyGroup(name: name.isEmpty ? group.name : name, ids: group.ids))
+            }
+        }
+        return out
     }
 
     /// One batch. Refused or too long, it's halved and each half asked on
     /// its own; a tab refused alone, or a batch that failed some other way,
     /// is left for the rules.
-    private func ask(_ model: any TidyLanguageModel, _ batch: [TabInfo], groups: inout [TidyGroup],
+    private func ask(_ model: any TidyLanguageModel, _ batch: [TabInfo], of tabs: [TabInfo], groups: inout [TidyGroup],
                      refused: inout [TabInfo], yield: (TidySuggestion) -> Void) async {
         let before = groups
         let names = before.map(\.name)
         do {
             for try await proposals in model.propose(Self.prompt(batch, names: names), instructions: Self.instructions) {
                 groups = Tidy.merge(before, Tidy.validate(proposals, batch: batch, minimum: 1), minimum: 1)
-                yield(TidySuggestion(groups: Self.shown(groups), engine: .model, done: false))
+                yield(TidySuggestion(groups: Self.shown(groups, tabs), engine: .model, done: false))
             }
         } catch {
             groups = before
@@ -158,8 +170,8 @@ actor TidyEngine {
                 return
             }
             let mid = batch.count / 2
-            await ask(model, Array(batch[..<mid]), groups: &groups, refused: &refused, yield: yield)
-            await ask(model, Array(batch[mid...]), groups: &groups, refused: &refused, yield: yield)
+            await ask(model, Array(batch[..<mid]), of: tabs, groups: &groups, refused: &refused, yield: yield)
+            await ask(model, Array(batch[mid...]), of: tabs, groups: &groups, refused: &refused, yield: yield)
         }
     }
 
@@ -207,6 +219,36 @@ actor TidyEngine {
             return await pick(model, name: name, members: members, Array(batch[..<mid]))
                 + pick(model, name: name, members: members, Array(batch[mid...]))
         }
+    }
+
+    // MARK: - automatic Tidy
+
+    /// As many loose tabs as an offer is worked out from: one batch for the
+    /// model, the newest first.
+    static let offerLimit = 40
+
+    /// The group `tab` clearly belongs to among `groups`, or nil. By the
+    /// rules alone (Tidy.home): it's asked on every page that settles, so
+    /// it has to cost next to nothing and give the same answer each time.
+    func home(for tab: TabInfo, among groups: [Tidy.Home]) -> UUID? {
+        guard !Self.web([tab]).isEmpty, !groups.isEmpty else { return nil }
+        let embed = embedder(for: [tab] + groups.flatMap(\.members))
+        return Tidy.home(for: tab, among: groups, embed: embed, site: site)
+    }
+
+    /// The one new group worth offering among `loose` tabs, or nil: three
+    /// or more that share a theme, one with a tab from `fresh` first. The
+    /// rules look first: for a name the titles share (Tidy.Auto.threads),
+    /// then for a site or a meaning. The model is only woken when they
+    /// find something, to group and name it better. What it can't improve
+    /// is offered as the rules had it.
+    func offer(_ loose: [TabInfo], fresh: Set<UUID>) async -> TidyGroup? {
+        let tabs = Array(Self.web(loose).prefix(Self.offerLimit))
+        guard tabs.count >= Tidy.Auto.minimum else { return nil }
+        let found = Tidy.Auto.threads(tabs, site: site) + Self.shown(rules(tabs), tabs)
+        guard let ruled = Tidy.Auto.pick(found, fresh: fresh) else { return nil }
+        guard model() != nil else { return ruled }
+        return Tidy.Auto.pick(await suggest(tabs).groups, fresh: fresh) ?? ruled
     }
 
     // MARK: - the rules

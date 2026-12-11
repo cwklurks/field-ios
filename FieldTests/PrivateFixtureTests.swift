@@ -61,6 +61,7 @@ nonisolated final class PrivateServer: Sendable {
     struct Reply: Sendable {
         var body: String
         var type = "text/html"
+        var status = "200 OK"
         var headers: [String] = []
     }
 
@@ -115,7 +116,7 @@ nonisolated final class PrivateServer: Sendable {
                 let path = head.split(separator: " ", maxSplits: 2).dropFirst().first.map(String.init) ?? "/"
                 let reply = respond(path, head)
                 let body = Data(reply.body.utf8)
-                let lines = ["HTTP/1.1 200 OK", "Content-Type: \(reply.type)", "Content-Length: \(body.count)",
+                let lines = ["HTTP/1.1 \(reply.status)","Content-Type: \(reply.type)", "Content-Length: \(body.count)",
                              "Cache-Control: no-store", "Connection: close"] + reply.headers
                 let out = Data((lines.joined(separator: "\r\n") + "\r\n\r\n").utf8) + body
                 connection.send(content: out, completion: .contentProcessed { _ in connection.cancel() })

@@ -39,10 +39,12 @@ struct StaleBanner: View {
                 .ramp(.caption)
                 .foregroundStyle(Palette.muted)
                 .lineLimit(2)
+                // Room round a line that wraps at large text.
+                .padding(.vertical, 6)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .accessibilityIdentifier("stale.line")
             button("Review", onReview).accessibilityIdentifier("stale.review")
-            button("Close", onClose).accessibilityIdentifier("stale.close")
+            button("Close All", onClose).accessibilityIdentifier("stale.close")
         }
         .padding(.leading, 14)
         .padding(.trailing, 4)
@@ -64,12 +66,8 @@ struct StaleBanner: View {
 
     /// For the grid, which is UIKit: a view that sizes itself to the banner.
     static func hosted(line: String, onReview: @escaping () -> Void, onClose: @escaping () -> Void) -> UIView {
-        let host = UIHostingController(rootView: StaleBanner(line: line, onReview: onReview, onClose: onClose)
-            .dynamicTypeSize(...Ramp.cap))
-        host.sizingOptions = .intrinsicContentSize
-        host.view.backgroundColor = .clear
-        host.view.accessibilityIdentifier = "stale"
-        return host.view
+        BannerHost(StaleBanner(line: line, onReview: onReview, onClose: onClose)
+            .dynamicTypeSize(...Ramp.cap), id: "stale")
     }
 }
 

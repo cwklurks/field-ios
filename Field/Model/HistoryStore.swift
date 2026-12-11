@@ -31,8 +31,9 @@ import Observation
     /// Changes made before the load finished, played again over what it read.
     @ObservationIgnored private var early: [(inout History) -> Void] = []
     @ObservationIgnored private var earlySearches: [(String, Date)] = []
-    /// Cleared before the file could be read: what it holds goes when it is.
-    @ObservationIgnored private var forgetOnLoad = false
+    /// Cleared before the file could be read: what it holds from this time
+    /// on goes when it is (distantPast for all of it).
+    @ObservationIgnored private var forgetOnLoad: Date?
     /// How many changes there have been. A write carries it, so the file can
     /// tell an older snapshot arriving late from a newer one.
     @ObservationIgnored private var generation = 0
@@ -82,13 +83,13 @@ import Observation
             isLoaded = true
         }
         if seed == 0, !searchesLoaded, var asked = try? await searchesFile.read() {
-            if forgetOnLoad { asked.forget() }
+            if let start = forgetOnLoad { asked.forget(since: start) }
             for (words, when) in earlySearches { asked.record(words, now: when) }
             searches = asked
             searchesLoaded = true
-            replayed = replayed || forgetOnLoad || !earlySearches.isEmpty
+            replayed = replayed || forgetOnLoad != nil || !earlySearches.isEmpty
             earlySearches = []
-            forgetOnLoad = false
+            forgetOnLoad = nil
         }
         if replayed { scheduleSave() }
     }
@@ -116,13 +117,32 @@ import Observation
     /// Settings' Clear Past Searches: every search goes, the places stay.
     /// Saved as any change is; a file not yet read is cleared once it is.
     func forgetSearches() {
-        searches.forget()
+        forgetSearches(since: .distantPast)
+        if searchesLoaded { scheduleSave() }
+    }
+
+    /// Clear History: every page and every search from `start` on, and
+    /// written now rather than a moment later, so a save that was waiting
+    /// never puts them back. A file not yet read is cleared once it is.
+    func forget(since start: Date) async {
+        change { $0.forget(since: start) }
+        forgetSearches(since: start)
+        pending?.cancel()
+        pending = nil
+        await save()
+    }
+
+    /// One page, from the History screen. Saved as any change is.
+    func forget(_ key: String) {
+        change { $0.forget(key) }
+    }
+
+    private func forgetSearches(since start: Date) {
+        searches.forget(since: start)
         generation += 1
-        if searchesLoaded {
-            scheduleSave()
-        } else if seed == 0 {
-            earlySearches = []
-            forgetOnLoad = true
+        if !searchesLoaded, seed == 0 {
+            earlySearches = earlySearches.filter { $0.1 < start }
+            forgetOnLoad = min(forgetOnLoad ?? start, start)
         }
     }
 

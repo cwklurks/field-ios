@@ -31,7 +31,7 @@ final class PrivateSwitch: UIControl {
     }
 
     var count = 1 {
-        didSet { label.text = count == 1 ? "1 Tab" : "\(count) Tabs" }
+        didSet { setNeedsLayout() }
     }
 
     /// The side a tap asks for.
@@ -91,6 +91,11 @@ final class PrivateSwitch: UIControl {
         let left = CGRect(x: inner.minX, y: inner.minY, width: inner.width - markWidth, height: inner.height)
         let right = CGRect(x: left.maxX, y: inner.minY, width: markWidth, height: inner.height)
         label.frame = left.insetBy(dx: 6, dy: 0)
+        // "13 Tabs", or the number alone where that would be cut.
+        let words = count == 1 ? "1 Tab" : "\(count) Tabs"
+        let fits = (words as NSString).size(withAttributes: [.font: label.font as Any]).width * label.minimumScaleFactor
+            <= label.frame.width
+        label.text = fits ? words : "\(count)"
         mark.frame = right
         let p = min(1, max(0, progress))
         lift.frame = CGRect(x: left.minX + (right.minX - left.minX) * p, y: inner.minY,

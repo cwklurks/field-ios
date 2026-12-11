@@ -43,16 +43,20 @@ struct SaveSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            HStack {
-                Text("Saved").ramp(.heading)
-                Spacer()
-                Button("Done") { onDone() }
-                    .buttonStyle(.plain)
-                    .ramp(.row)
-                    .fontWeight(.medium)
-                    .frame(minWidth: 44, minHeight: 44)
-                    .contentShape(.rect)
-                    .accessibilityIdentifier("savesheet.done")
+            // The copy's word under the title, as Review's line is.
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("Saved").ramp(.heading)
+                    Spacer()
+                    Button("Done") { onDone() }
+                        .buttonStyle(.plain)
+                        .ramp(.row)
+                        .fontWeight(.medium)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .contentShape(.rect)
+                        .accessibilityIdentifier("savesheet.done")
+                }
+                OfflineNote(id: page.id)
             }
 
             HStack(spacing: 12) {
@@ -150,7 +154,7 @@ struct SaveSheet: View {
         }
         .foregroundStyle(Palette.ink)
         .padding(.horizontal, 22)
-        .padding(.top, 14)
+        .padding(.top, 16)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Palette.ground)
         .task { await suggest() }
@@ -200,5 +204,35 @@ struct SaveSheet: View {
         if title != now.title { store.retitle(page.id, title) }
         if folder != now.folder { store.move(page.id, to: folder) }
         if starred != now.starred { store.star(page.id, starred) }
+    }
+}
+
+/// Beside "Saved": that a copy is being kept for reading offline, then that
+/// it's there, and what it takes. Nothing for a page with no copy.
+struct OfflineNote: View {
+    let id: UUID
+
+    var body: some View {
+        let offline = Offline.shared
+        let kept = offline.shelf.has(id)
+        HStack(spacing: 4) {
+            if kept {
+                Image(systemName: "arrow.down.circle.fill")
+                    .accessibilityHidden(true)
+                Text("Available offline · \(OfflineCopy.size(offline.shelf.bytes(for: id)))")
+            } else if offline.keeping.contains(id) {
+                Text("Keeping a copy…")
+            } else {
+                // Its line kept, so nothing moves when the word comes.
+                Text(" ").accessibilityHidden(true)
+            }
+        }
+        .ramp(.caption)
+        .foregroundStyle(Palette.muted)
+        .lineLimit(1)
+        .minimumScaleFactor(0.8)
+        .sensoryFeedback(.success, trigger: kept) { was, now in !was && now }
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("savesheet.offline")
     }
 }

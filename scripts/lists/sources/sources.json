@@ -20,6 +20,17 @@
     "licence": "GPL-3.0-or-later OR CC-BY-SA-3.0+"
   },
   {
+    "name": "easylist-cookie",
+    "file": "easylist-cookie.txt.gz",
+    "url": "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+    "revision": null,
+    "version": "2026-12-10 12:00 UTC",
+    "sha256": "678e31b68f7bbaead4bef72ab6f988c559f6fdaf20fd9b6c0e0529fe2fe839bb",
+    "fetched": "2026-12-11T02:45:10Z",
+    "licence": "CC-BY-3.0",
+    "note": "Served without a commit or a fixed-version URL; this copy is the source."
+  },
+  {
     "name": "hagezi-pro",
     "file": "hagezi-pro.txt.gz",
     "url": "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/adblock/pro.txt",

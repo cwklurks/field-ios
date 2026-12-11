@@ -35,6 +35,9 @@
 		<key>NSAllowsArbitraryLoadsInWebContent</key>
 		<true/>
 	</dict>
+	<!-- With LSSupportsOpeningDocumentsInPlace (project.yml): Files shows the Downloads folder, under On My iPhone. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
 	<key>UILaunchScreen</key>
 	<dict>
 		<key>UIColorName</key>

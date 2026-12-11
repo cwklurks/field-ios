@@ -95,9 +95,9 @@ import WebKit
     /// a button, for the confirm before Photos.
     func built(_ web: WKWebView, offer: @escaping (String, Toaster.Offer) -> Void, announce: @escaping (String) -> Void) {
         guard let tab = web.uiDelegate as? NSObject & WKUIDelegate else { return }
-        let delegate = PrivateUIDelegate(wrapping: tab) { [weak self] _, web in
+        let delegate = PrivateUIDelegate(wrapping: tab) { [weak self, weak tab] element, web in
             UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { suggested in
-                UIMenu(children: PrivateWeb.menu(from: suggested) {
+                UIMenu(children: PrivateWeb.menu(from: suggested, link: element.linkURL, openTab: { (tab as? Tab)?.openTab($0) }) {
                     offer("It'll leave Private for Photos.", Toaster.Offer(title: "Save") { [weak self, weak web] in
                         guard let self, let web else { return }
                         Task { await self.savePicture(from: web, announce: announce) }
@@ -130,6 +130,8 @@ import WebKit
         for step in PrivateWipe.order {
             switch step {
             case .webViews:
+                // A file still arriving stops, before its folder goes.
+                Downloads.shared.forget(self)
                 tabs?.all.forEach { $0.sleep() }
             case .websiteData:
                 if let store {

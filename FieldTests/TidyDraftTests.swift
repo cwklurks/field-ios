@@ -119,7 +119,7 @@ struct TidyDraftTests {
         #expect(board.grouping.groups.map(\.name) == ["Lisbon trip", "Baking"])
         #expect(board.grouping.membership.count == 5)
         #expect(board.grouping.membership[Self.id(6)] == nil)
-        #expect(board.toasts.map(\.0) == ["Grouped 5 tabs"])
+        #expect(board.toasts.map(\.0) == ["Grouped 5 tabs."])
         #expect(board.toasts.first?.1.title == "Undo")
     }
 
@@ -160,6 +160,6 @@ struct TidyDraftTests {
         flow(board).apply(draft)
         #expect(board.grouping.membership[Self.id(5)] == lisbon)
         #expect(board.grouping.membership[Self.id(3)] == nil)
-        #expect(board.toasts.map(\.0) == ["Added 1 tab to Lisbon trip"])
+        #expect(board.toasts.map(\.0) == ["Added 1 tab to Lisbon trip."])
     }
 }

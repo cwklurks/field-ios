@@ -1,5 +1,5 @@
 {
-  "date": "2026-10-09T19:46:30Z",
+  "date": "2026-12-11T03:13:58Z",
   "converter": "SafariConverterLib 4.3.0",
   "safariVersion": "26.0",
   "tools": [
@@ -36,6 +36,17 @@
       "sha256": "e34429f1a508cbbac574659601435a7f6d646484dc9c7f558fcf86c4be5ecb03",
       "fetched": "2026-09-30T19:18:03Z",
       "licence": "GPL-3.0-or-later OR CC-BY-SA-3.0+"
+    },
+    {
+      "name": "easylist-cookie",
+      "file": "easylist-cookie.txt.gz",
+      "url": "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt",
+      "revision": null,
+      "version": "2026-12-10 12:00 UTC",
+      "sha256": "678e31b68f7bbaead4bef72ab6f988c559f6fdaf20fd9b6c0e0529fe2fe839bb",
+      "fetched": "2026-12-11T02:45:10Z",
+      "licence": "CC-BY-3.0",
+      "note": "Served without a commit or a fixed-version URL; this copy is the source."
     },
     {
       "name": "hagezi-pro",
@@ -259,6 +270,20 @@
       "sha256": "4bd57a1f89d92558fc28a276bb4583f2aa626766873b25d39f5130b8dc2ed82d",
       "listVersion": "2026.0930.1515.06",
       "expires": "8 hours"
+    }
+  ],
+  "quiet": [
+    {
+      "name": "easylist-cookie",
+      "file": "Quiet.bundle/easylist-cookie.json.gz",
+      "licence": "CC-BY-3.0",
+      "sources": [
+        "easylist-cookie"
+      ],
+      "rules": 9592,
+      "sha256": "138cd0d6f10f3c82430ab54d243c2d9663b0ee04d665a1ae7f04eaf845e31b2e",
+      "listVersion": "2026-12-10 12:00 UTC",
+      "expires": "9 days (update frequency)"
     }
   ]
 }

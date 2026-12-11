@@ -34,7 +34,7 @@ extension Tidy {
     }
 
     /// What the fallback embeds for a tab: its title and host, as `suggest` does.
-    private static func vector(for tab: TabInfo, embed: (String) -> [Double]?) -> [Double]? {
+    static func vector(for tab: TabInfo, embed: (String) -> [Double]?) -> [Double]? {
         guard let host = host(of: tab.url), let vector = embed("\(tab.title) — \(host)"), !vector.isEmpty else { return nil }
         return vector
     }

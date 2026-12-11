@@ -1,3 +1,4 @@
+import FieldKit
 import SwiftUI
 import UIKit
 import os
@@ -163,11 +164,16 @@ final class FieldSurface: UIViewController {
             return (page.back, page.forward)
         }
         bar.showTabs = { [weak self] in self?.browser.showTabs() }
+        bar.reader.addAction(UIAction { [weak self] _ in
+            guard let self else { return }
+            Reader.open(page, from: self, saved: browser.saved)
+        }, for: .primaryActionTriggered)
         bar.newTab = { [weak self] in self?.browser.newTab() }
         bar.reopenClosedTab = { [weak self] in self?.browser.reopenClosedTab() }
         bar.canReopen = { [weak self] in self?.browser.tabs.closed.isEmpty == false }
+        bar.closedMenu = { [weak self] in self.flatMap { ClosedShelf.action(for: $0.browser.tabs) } }
         bar.address.menu = UIMenu(children: [UIDeferredMenuElement.uncached { [weak self] done in
-            done(self?.addressMenu() ?? [])
+            done((self?.addressMenu() ?? []) + (self?.browser.focusMenu() ?? []))
         }])
         let pill = UITapGestureRecognizer(target: self, action: #selector(tapPill))
         pill.delaysTouchesEnded = false
@@ -269,6 +275,11 @@ final class FieldSurface: UIViewController {
             }
         }
         surface.bar.privately = browser.privately
+        surface.bar.quiet = page.quiet.isOn(for: page.url, in: page.space)
+        surface.bar.readable = page.readable && goingTo == nil
+        surface.bar.focusMark = browser.privately ? nil : browser.focus.mark
+        // A PDF's page, only while the bar says that tab's own address.
+        surface.bar.note = goingTo == nil && browser.tabs.arriving == nil ? page.note : nil
         surface.bar.show(url: goingTo ?? browser.tabs.arriving ?? page.url, loading: page.isLoading, canGoBack: page.canGoBack, canGoForward: page.canGoForward)
         if flow.phase == .bar { place() }
         // Another tab is read afresh, at once, even when neither has a page
@@ -335,25 +346,112 @@ final class FieldSurface: UIViewController {
         handle(.cancel)
     }
 
-    /// The address's long press: Save (or the saved page's sheet), the
-    /// page's address to copy or share without its tracking parameters, and
-    /// the blocker's switch for its site. A tap still opens the field.
+    /// The address's long press, nearest the thumb first: Show Reader (a
+    /// PDF's Pages), Save, Copy and Share side by side, Find, Link to This
+    /// Spot, and More. Focus comes after, farthest away. A tap still opens
+    /// the field.
     private func addressMenu() -> [UIMenuElement] {
         let tab = page
         guard let url = tab.url, ["http", "https"].contains(url.scheme?.lowercased()) else { return [] }
         let isSaved = browser.saved.contains(url)
-        let save = UIAction(title: isSaved ? "Edit Saved Page" : "Save",
+        let save = UIAction(title: isSaved ? "Saved" : "Save",
                             image: UIImage(systemName: isSaved ? "bookmark.fill" : "bookmark")) { [weak self] _ in
             guard let self else { return }
-            SavedSheets.save(url, title: tab.title, in: browser.saved)
+            SavedSheets.save(url, title: tab.title, in: browser.saved, from: tab)
         }
-        let passing = UIMenu(options: .displayInline, children: [
-            UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [browser] _ in
-                browser.privately ? PrivatePasteboard.copy(url) : Guarded.copy(url)
-            },
-            UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in self?.share(url) },
-        ] + [browser.capture.menu(presenter: self, source: surface.bar.address)].compactMap { $0 })
-        return [save, passing, ContentBlocking.shared.shieldAction(for: url, reload: tab.reload)].compactMap { $0 }
+        if isSaved { save.accessibilityLabel = "Edit Saved Page" }
+        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [browser] _ in
+            browser.privately ? PrivatePasteboard.copy(url) : Guarded.copy(url)
+        }
+        let share = UIAction(title: "Share", image: UIImage(systemName: "square.and.arrow.up")) { [weak self] _ in self?.share(url) }
+        let passing = UIMenu(options: .displayInline, children: [save, copy, share])
+        passing.preferredElementSize = .medium
+        // A PDF's own: Pages where Reader would be, and Find in PDF.
+        let pdf = tab.pdf.menu?.children
+        let first = pdf?.last ?? Reader.menuItem(for: tab, presenter: self, saved: browser.saved)
+        let find = pdf?.first ?? UIAction(title: "Find on Page", image: UIImage(systemName: "doc.text.magnifyingglass")) { [weak tab] _ in
+            tab?.web?.findInteraction?.presentFindNavigator(showingReplace: false)
+        }
+        let spot = browser.capture.spotMenu(presenter: self, source: surface.bar.address)
+        return [first, passing, UIMenu(options: .displayInline, children: [find, spot].compactMap { $0 }),
+                more(tab, url, pdf: pdf != nil)].compactMap { $0 }
+    }
+
+    /// What's reached for less, nearest first: the text size and the
+    /// desktop or mobile site (kept by site in SiteStore, and only in
+    /// memory in Private; a PDF has neither), Capture Page, and what this
+    /// site may do: the blocker and Quiet. Its subtitle names what isn't
+    /// as it comes.
+    private func more(_ tab: Tab, _ url: URL, pdf: Bool) -> UIMenu {
+        let sites = SiteStore.shared
+        var groups: [UIMenu] = []
+        var changed: [String] = []
+        if !pdf {
+            let desktop = sites.isDesktop(url, in: tab.space)
+            let version = UIAction(title: desktop ? "Request Mobile Website" : "Request Desktop Website",
+                                   image: UIImage(systemName: desktop ? "iphone" : "desktopcomputer")) { [weak tab] _ in
+                guard let tab else { return }
+                sites.setDesktop(!desktop, for: url, in: tab.space)
+                tab.reload()
+            }
+            groups.append(UIMenu(options: .displayInline, children: [zoomMenu(tab, url), version]))
+            if desktop { changed.append("Desktop site") }
+            let zoom = sites.zoom(for: url, in: tab.space)
+            if abs(zoom - 1) > 0.001 { changed.append("\(Int((zoom * 100).rounded()))%") }
+        }
+        if let capture = browser.capture.menu(presenter: self, source: surface.bar.address) {
+            groups.append(UIMenu(options: .displayInline, children: [capture]))
+        }
+        let shield = ContentBlocking.shared.shieldAction(for: url, reload: tab.reload)
+        let quiet = tab.quiet.menuItem(for: tab, say: { [toaster = browser.toaster] in toaster.show($0) })
+        let site = [shield, quiet].compactMap { $0 }
+        if !site.isEmpty { groups.append(UIMenu(options: .displayInline, children: site)) }
+        if let host = url.host(), !ContentBlocking.shared.isShieldOn(for: host) { changed.insert("Blocking off", at: 0) }
+        if tab.quiet.isOn, !tab.quiet.isOn(for: url, in: tab.space) {
+            changed.insert("Quiet off", at: min(changed.count, changed.first == "Blocking off" ? 1 : 0))
+        }
+        let more = UIMenu(title: "More", subtitle: changed.isEmpty ? nil : changed.joined(separator: " · "),
+                          image: UIImage(systemName: "ellipsis.circle"), children: groups)
+        return more
+    }
+
+    static let zoomMenuID = UIMenu.Identifier("field.zoom")
+
+    /// Smaller, the zoom (tap for 100%) and larger, side by side. The menu
+    /// stays up while you step, and the percentage follows.
+    private func zoomMenu(_ tab: Tab, _ url: URL) -> UIMenu {
+        let sites = SiteStore.shared
+        let zoom = sites.zoom(for: url, in: tab.space)
+        let step: (@escaping (SiteStore) -> Void) -> UIActionHandler = { change in
+            { [weak self, weak tab] _ in
+                guard let self, let tab else { return }
+                change(sites)
+                tab.web?.pageZoom = sites.zoom(for: url, in: tab.space)
+                surface.bar.address.contextMenuInteraction?.updateVisibleMenu { [weak self] menu in
+                    self?.replacingZoom(in: menu, with: self?.zoomMenu(tab, url)) ?? menu
+                }
+            }
+        }
+        let smaller = UIAction(title: "Smaller", image: UIImage(systemName: "textformat.size.smaller"),
+                               attributes: zoom > SiteSettings.zoomSteps.first! ? .keepsMenuPresented : [.keepsMenuPresented, .disabled],
+                               handler: step { $0.zoomOut(url, in: tab.space) })
+        let percent = UIAction(title: "\(Int((zoom * 100).rounded()))%", attributes: .keepsMenuPresented,
+                               handler: step { $0.resetZoom(url, in: tab.space) })
+        percent.accessibilityLabel = "Zoom \(Int((zoom * 100).rounded())) percent, reset"
+        let larger = UIAction(title: "Larger", image: UIImage(systemName: "textformat.size.larger"),
+                              attributes: zoom < SiteSettings.zoomSteps.last! ? .keepsMenuPresented : [.keepsMenuPresented, .disabled],
+                              handler: step { $0.zoomIn(url, in: tab.space) })
+        let menu = UIMenu(identifier: Self.zoomMenuID, options: .displayInline, children: [smaller, percent, larger])
+        menu.preferredElementSize = .small
+        return menu
+    }
+
+    private func replacingZoom(in menu: UIMenu, with zoom: UIMenu?) -> UIMenu {
+        guard let zoom else { return menu }
+        return menu.replacingChildren(menu.children.map { child in
+            guard let sub = child as? UIMenu else { return child }
+            return sub.identifier == Self.zoomMenuID ? zoom : replacingZoom(in: sub, with: zoom)
+        })
     }
 
     private func share(_ url: URL) {
@@ -407,7 +505,12 @@ final class FieldSurface: UIViewController {
     }
 
     private func handle(_ event: FieldFlow.Event) {
-        if event == .open || event == .tap(collapsed: false) || event == .tap(collapsed: true) { letFocusGo() }
+        if event == .open || event == .tap(collapsed: false) || event == .tap(collapsed: true) {
+            letFocusGo()
+            // The field takes the keyboard from Find on Page; its bar goes too.
+            if page.web?.findInteraction?.isFindNavigatorVisible == true { page.web?.findInteraction?.dismissFindNavigator() }
+            page.pdf.reader?.findInteraction?.dismissFindNavigator()
+        }
         for effect in flow.handle(event) {
             switch effect {
             case .expand: browser.bar.expand()
@@ -888,6 +991,7 @@ final class FieldSurface: UIViewController {
         switch phase {
         case .bar, .closing:
             let room = size.width - 2 * Bar.margin
+            surface.bar.room = room
             let a = phase == .bar ? amount : 0
             let g = BarGeometry(room: room, address: surface.bar.idealAddressWidth, amount: a)
             surface.mode = .bar(g, amount: a)
@@ -990,7 +1094,8 @@ final class FieldSurface: UIViewController {
     /// Nowhere to go: a red rim, and a shiver.
     private func refuse() {
         SurfaceMotion.animate(.settle) { self.surface.rim.alpha = 1 }
-        guard !UIAccessibility.isReduceMotionEnabled else { return }
+        // The rim says it; the shiver is decoration, gone while saving too.
+        guard !Motion.light else { return }
         // Three there-and-backs, tapering to nothing (the Shake effect's).
         let steps = 30
         let shake = CAKeyframeAnimation(keyPath: "transform.translation.x")

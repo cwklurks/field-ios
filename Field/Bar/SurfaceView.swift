@@ -127,7 +127,7 @@ final class SurfaceView: UIView {
     /// The look the surface takes: the page's tone for glass in the bar,
     /// the app's own (`.unspecified`) otherwise.
     func paint(_ tone: UIUserInterfaceStyle) {
-        bar.overrideUserInterfaceStyle = tone
+        bar.tone = tone
         background.tone = tone
     }
 }

@@ -141,7 +141,6 @@ struct FolderPicker: View {
         .background(Palette.ground)
         .presentationDetents([.medium, .large])
         .presentationBackground(Palette.ground)
-        .presentationCornerRadius(Radius.panel)
         // One element holding the rest, which keep their own identifiers:
         // on a plain container this one would replace theirs.
         .accessibilityElement(children: .contain)

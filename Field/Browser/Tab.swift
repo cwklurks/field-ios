@@ -30,16 +30,40 @@ import os
     /// Whether the page reads as light or dark, from its background; nil
     /// until it has one. The glass bar over it takes the same.
     private(set) var tone: ColorScheme?
+    /// The page reads as an article (Reader.check); false until it's looked.
+    var readable = false
+    /// What the bar says after the site: a PDF's page, "3 of 12", or
+    /// "Offline copy".
+    var note: String?
+    /// Showing a saved page's offline copy, not the site (TabOffline),
+    /// until a load from the network commits.
+    private(set) var readingCopy = false
+    /// The copy's own load is on its way, and its commit isn't the end of it.
+    @ObservationIgnored private var copyArriving = false
+    /// Its PDF, when its page is one (Field/PDF).
+    @ObservationIgnored private(set) lazy var pdf = TabPDF(self)
 
     @ObservationIgnored var announce: (String) -> Void = { _ in }
     /// A toast with something to do about it: "Open".
     @ObservationIgnored var offer: (String, Toaster.Offer) -> Void = { _, _ in }
     /// A popup the person asked for after all, in a tab of its own.
     @ObservationIgnored var openTab: (URL) -> Void = { _ in }
+    /// A link from the long-press menu, in a tab behind this one.
+    @ObservationIgnored var openBehind: (URL) -> Void = { _ in }
+    /// A link from the long-press menu, into Saved's Read Later, with a title.
+    @ObservationIgnored var readLater: (URL, String) -> Void = { _, _ in }
+    /// A window its page opened on a tap (a sign-in), in a tab of its own
+    /// around the web view WebKit asked for, heading for this address; nil
+    /// when it can't be shown.
+    @ObservationIgnored var openWindow: (WKWebViewConfiguration, URL?) -> WKWebView? = { _, _ in nil }
+    /// Its page closed itself.
+    @ObservationIgnored var closed: () -> Void = {}
     /// A new page has replaced the old one.
     @ObservationIgnored var committed: () -> Void = {}
     /// A web page finished loading, at this address.
     @ObservationIgnored var finished: (URL) -> Void = { _ in }
+    /// After `finished`, for Focus, which wants the tab too.
+    @ObservationIgnored var landed: (Tab, URL) -> Void = { _, _ in }
     /// The address or the title changed: what the session keeps.
     @ObservationIgnored var changed: () -> Void = {}
     /// The page has painted since the web view was built; whatever covered
@@ -49,6 +73,15 @@ import os
     @ObservationIgnored var visible = false
     /// Private's, for a private tab; nil for an everyday one.
     @ObservationIgnored weak var space: PrivateSpace?
+    /// Whether pages may interrupt (Quiet). Tests give a tab its own.
+    @ObservationIgnored var quiet = Quiet.shared
+    /// The tab whose page opened this one as a window, to go back to when
+    /// this closes; nil for a tab you opened.
+    @ObservationIgnored weak var opener: Tab?
+    /// The windows its page opened, while their web views last.
+    @ObservationIgnored private let windows = NSHashTable<WKWebView>.weakObjects()
+    /// Its web view was made for a window a page opened.
+    @ObservationIgnored private var scripted = false
     /// When it was last on screen, for the sleep policy.
     @ObservationIgnored var seen = Date.now
     /// The interaction state to come back to, while asleep.
@@ -87,10 +120,11 @@ import os
     var asleep: Bool { web == nil && (url != nil || saved != nil) }
     var isPainted: Bool { !unpainted }
 
-    /// Doing something that waking couldn't give back: on a call.
+    /// Doing something that waking couldn't give back: on a call, or
+    /// waiting on a window it opened, which answers to this page.
     var held: Bool {
         guard let web else { return false }
-        return web.cameraCaptureState != .none || web.microphoneCaptureState != .none
+        return web.cameraCaptureState != .none || web.microphoneCaptureState != .none || !windows.allObjects.isEmpty
     }
 
     /// What session.json keeps of it.
@@ -106,13 +140,20 @@ import os
     static let world = WKContentWorld.world(name: "Field")
 
     /// Makes the web view, and loads what was asked for before it, or wakes
-    /// where the tab was when it went to sleep.
-    func build() {
+    /// where the tab was when it went to sleep. `given` is the configuration
+    /// WebKit made for a window a page opened: only a web view made with it
+    /// stays tied to that page (`window.opener`).
+    func build(with given: WKWebViewConfiguration? = nil) {
         guard web == nil else { return }
         if asleep { waking = Signpost.log.beginInterval("tab.wake") }
         let building = Signpost.log.beginInterval("tab.build")
         defer { Signpost.log.endInterval("tab.build", building) }
-        let config = WKWebViewConfiguration()
+        let config = given ?? WKWebViewConfiguration()
+        // WebKit's has the opener's content controller, with the opener's
+        // handlers and lists on it (a handler added twice throws): this
+        // tab gets its own, like any other.
+        if given != nil { config.userContentController = WKUserContentController() }
+        scripted = given != nil
         config.allowsInlineMediaPlayback = true
         config.mediaTypesRequiringUserActionForPlayback = .audio
         config.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -124,12 +165,15 @@ import os
             WKUserScript(source: PaintRelay.script, injectionTime: .atDocumentStart, forMainFrameOnly: true, in: Tab.world)
         )
         space?.configure(config)
+        prepareQuiet(config)
+        PDFScheme.register(on: config)
 
         content = config.userContentController
         let web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         web.allowsBackForwardNavigationGestures = true
+        web.isFindInteractionEnabled = true
         web.isOpaque = false
         web.backgroundColor = Palette.UI.ground
         web.accessibilityIdentifier = "page"
@@ -147,14 +191,15 @@ import os
 
         watching = [
             watch(web, \.url) { tab, web in
-                if let url = web.url { tab.url = url }
+                // A PDF's own address, not the reader's (PDFAddress).
+                if let url = PDFAddress.shown(web.url) { tab.url = url }
             },
             watch(web, \.isLoading) { tab, web in tab.isLoading = web.isLoading },
             watch(web, \.canGoBack) { tab, web in tab.canGoBack = web.canGoBack },
             watch(web, \.canGoForward) { tab, web in tab.canGoForward = web.canGoForward },
             watch(web, \.underPageBackgroundColor) { tab, web in tab.sampleTone() },
             watch(web, \.title) { tab, web in
-                guard let title = web.title, !title.isEmpty, let url = web.url else { return }
+                guard let title = web.title, !title.isEmpty, let url = PDFAddress.shown(web.url) else { return }
                 tab.title = title
                 tab.changed()
                 tab.history.retitled(url, title)
@@ -189,6 +234,7 @@ import os
         web.stopLoading()
         web.removeFromSuperview()
         self.web = nil
+        pdf.slept()
         content = nil
         asked = false
         unpainted = true
@@ -199,6 +245,8 @@ import os
     /// A picture of the page as it is, `width` points wide.
     func snapshot(width: CGFloat) async -> UIImage? {
         guard let web, !unpainted, failure == nil else { return nil }
+        // A PDF is drawn by its reader, over the web view (Field/PDF).
+        if let picture = pdf.picture(width: width) { return picture }
         let config = WKSnapshotConfiguration()
         config.snapshotWidth = NSNumber(value: Double(width))
         config.afterScreenUpdates = false
@@ -280,6 +328,8 @@ import os
     private func open(_ request: URLRequest) {
         guard let web else { return }
         asked = true
+        // A saved page's copy on the phone, when that's what there is to show (Field/Offline).
+        if showsCopy(for: request, in: web) { return }
         web.load(request)
     }
 
@@ -306,6 +356,18 @@ import os
         revival.painted()
         reveal()
         recover()
+    }
+
+    /// A saved copy comes in place of the site: any failure goes now, not
+    /// when the copy paints, so its message never shows under the toast.
+    /// A page's copy is marked in the bar once it commits.
+    func showingCopy(page: Bool) {
+        failure = nil
+        failed = nil
+        blocked = nil
+        recovering = false
+        readingCopy = page
+        copyArriving = page
     }
 
     /// The failure's message fades off the page that replaced it; the fade
@@ -370,7 +432,12 @@ import os
             failure = "Field's blocker stopped this page."
             return
         }
-        guard let message = Trouble.message(for: error) else { return }
+        // With no way to the site, a saved page's copy is shown instead (Field/Offline).
+        if showsCopy(after: error) {
+            asked = true
+            return
+        }
+        guard let message = Trouble.message(for: error, download: Downloads.shared.took(self)) else { return }
         failed = (error as NSError).userInfo[NSURLErrorFailingURLErrorKey] as? URL ?? url
         url = failed
         failure = message
@@ -396,6 +463,14 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         preferences: WKWebpagePreferences,
         decisionHandler: @escaping @MainActor (WKNavigationActionPolicy, WKWebpagePreferences) -> Void
     ) {
+        // A link with a `download` attribute: a file to keep (Downloading).
+        if action.shouldPerformDownload { return decisionHandler(.download, preferences) }
+        // The reader's own page for a PDF (Field/PDF): nothing for the guard
+        // or the blocker in it. A page that sends itself there gets no more
+        // than by going to the PDF.
+        if PDFAddress.isInner(action.request.url) {
+            return decisionHandler(action.targetFrame?.isMainFrame == true ? .allow : .cancel, preferences)
+        }
         let byLink = action.navigationType == .linkActivated
         let mainFrame = action.targetFrame?.isMainFrame ?? true
         if mainFrame, action.navigationType != .other { asked = false }
@@ -439,17 +514,20 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         switch Opening.decide(action.request.url, newWindow: action.targetFrame == nil, byLink: byLink) {
         case .allow:
             guard action.targetFrame?.isMainFrame == true, let content else { return decisionHandler(.allow, preferences) }
+            preferences.preferredContentMode = SiteStore.shared.mode(for: action.request.url, in: space)
+            webView.customUserAgent = SiteStore.agent(for: preferences.preferredContentMode)
             // A restored tab's first page can come before the lists are
             // looked up: it waits for them, up to 100 ms, so it's blocked too.
             let host = action.request.url?.host()
             ContentBlocking.shared.whenLookedUp {
-                ContentBlocking.shared.apply(to: content, host: host)
+                ContentBlocking.shared.apply(to: content, host: host,
+                                             quiet: self.quiet.isOn(for: action.request.url, in: self.space))
                 decisionHandler(.allow, preferences)
             }
         case .sameTab:
             decisionHandler(.cancel, preferences)
             open(action.request)
-        case .block:
+        case .block, .window:
             decisionHandler(.cancel, preferences)
             popupBlocked(action.request.url)
         case .ignore:
@@ -474,26 +552,58 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
     }
 
     /// Windows a script opens. A link asking for one never gets here: it was
-    /// sent to this tab above.
+    /// sent to this tab above. Nor does a window nobody tapped for, which
+    /// WebKit keeps shut itself (`javaScriptCanOpenWindowsAutomatically`).
+    /// One opened on a tap is a tab beside this one, around a web view made
+    /// with WebKit's configuration, so the two pages can talk and a sign-in
+    /// can finish. When it can't be shown (this page isn't the one on
+    /// screen), it's the toast.
     func webView(
         _ webView: WKWebView,
         createWebViewWith configuration: WKWebViewConfiguration,
         for action: WKNavigationAction,
         windowFeatures: WKWindowFeatures
     ) -> WKWebView? {
-        switch Opening.decide(action.request.url, newWindow: true, byLink: action.navigationType == .linkActivated) {
+        let url = action.request.url.flatMap { $0.absoluteString.isEmpty ? nil : $0 }
+        switch Opening.decide(url, newWindow: true, byLink: action.navigationType == .linkActivated, tapped: true) {
         case .sameTab: open(action.request)
-        case .block: popupBlocked(action.request.url)
+        case .window:
+            guard !stopped(url, from: webView) else { break }
+            guard let window = openWindow(configuration, url) else { popupBlocked(url); break }
+            windows.add(window)
+            return window
+        case .block: popupBlocked(url)
         case .allow, .ignore: break
         }
         return nil
     }
 
+    /// Whether the guard stops a window's first page outright (a jump to the
+    /// App Store), said before there's a tab left empty by it.
+    private func stopped(_ url: URL?, from webView: WKWebView) -> Bool {
+        guard let url, let navigationGuard = Guarded.current else { return false }
+        let nav = Navigation(url: url, source: webView.url, kind: .other, isMainFrame: true, opensNewWindow: true, userTapped: false)
+        let shield = ContentBlocking.shared.isShieldOn(for: url.host())
+        guard case .block(let reason) = navigationGuard.decide(nav, shieldOn: shield) else { return false }
+        if reason == .appStore { announce("Stopped a jump to the App Store.") }
+        return true
+    }
+
+    /// `window.close()`. Only for a window a page opened: WebKit also lets
+    /// a page with nothing to go back to close itself, and a tab you opened
+    /// stays until you close it.
+    func webViewDidClose(_ webView: WKWebView) {
+        guard scripted else { return }
+        closed()
+    }
+
     /// A window a script opened stays shut, with a way to open it after all
     /// in a tab of its own, when there's a page to open.
     private func popupBlocked(_ url: URL?) {
-        guard let url, ["http", "https"].contains(url.scheme?.lowercased()) else { return announce("Popup blocked") }
-        offer("Popup blocked", Toaster.Offer(title: "Open") { [weak self] in self?.openTab(url) })
+        // Quiet holds the toast back too.
+        guard !quiet.isOn(for: self.url, in: space) else { return }
+        guard let url, ["http", "https"].contains(url.scheme?.lowercased()) else { return announce("Popup blocked.") }
+        offer("Popup blocked.", Toaster.Offer(title: "Open") { [weak self] in self?.openTab(url) })
     }
 
     /// A link to another app, tapped: it goes once you say so.
@@ -521,7 +631,17 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
 
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         if failure != nil { recovering = true }
+        PagePrompts.committed(webView)
         asked = false
+        if readable { readable = false }
+        webView.pageZoom = SiteStore.shared.zoom(for: webView.url, in: space)
+        pdf.committed(webView.url)
+        if copyArriving {
+            copyArriving = false
+            note = TabCopy.note
+        } else if readingCopy {
+            readingCopy = false
+        }
         settled()
         committed()
         changed()
@@ -532,9 +652,11 @@ extension Tab: WKNavigationDelegate, WKUIDelegate {
         // A page that never paints anything but its background still comes in.
         reveal()
         recover()
-        guard let url = webView.url, ["http", "https"].contains(url.scheme?.lowercased()) else { return }
+        guard let url = PDFAddress.shown(webView.url), ["http", "https"].contains(url.scheme?.lowercased()) else { return }
         history.visited(url, title: webView.title ?? "")
         finished(url)
+        Reader.check(self)
+        landed(self, url)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

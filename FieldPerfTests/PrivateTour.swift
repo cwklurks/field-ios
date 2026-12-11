@@ -166,6 +166,9 @@ final class PrivateTour: XCTestCase {
         for kind in ["PDF", "Image"] {
             app.element("bar.address").press(forDuration: 0.8)
             try await pause(1.2)
+            // Capture Page is in More.
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "More")).firstMatch.tap()
+            try await pause(0.8)
             let menu = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Capture Page")).firstMatch
             XCTAssert(menu.waitForExistence(timeout: 3), "no Capture Page in the address's menu")
             menu.tap()

@@ -221,7 +221,7 @@ final class Stage: UIView {
 
     required init?(coder: NSCoder) { fatalError() }
 
-    private var moving: Bool { animator != nil || sliding != nil }
+    var moving: Bool { animator != nil || sliding != nil }
 
     // MARK: - the page
 
@@ -486,8 +486,9 @@ final class Stage: UIView {
     /// its place once it has gone; the ring flies in with the page. Caught
     /// mid-close, the same copy turns around from where it is.
     func openGrid() {
-        // Tidy's model loads while the grid opens, so its tap waits for nothing.
-        if tabs.space == nil { TidyEngine.shared.prewarm() }
+        // Tidy's model loads while the grid opens, so its tap waits for
+        // nothing; not while saving battery, when Tidy's tap loads it.
+        if tabs.space == nil, !tabs.power.saving { TidyEngine.shared.prewarm() }
         let tab = tabs.current
         let turning = turnAround(for: tab)
         if turning == nil { finishMoving() }

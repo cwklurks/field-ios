@@ -17,6 +17,10 @@
 # lists small enough to parse in one short hold of the main thread. Field's
 # own rules are in this folder: protected.txt, allowlist.txt, extra.txt.
 #
+# The EasyList Cookie List converts as it is too, but it's a Quiet list:
+# the manifest marks it `quiet`, and the app puts it on a page only while
+# Quiet is on there (Field/Quiet), never with the blocker's lists.
+#
 # The converter is GPL-3 and only runs here, at build time: it's fetched
 # into build/tools and never linked into the app. The network is used only
 # for the converter and its resource bundle.
@@ -95,6 +99,11 @@ lists=(
     "easylist CC-BY-SA-3.0 [\"easylist\"]"
     "easyprivacy CC-BY-SA-3.0 [\"easyprivacy\"]"
 )
+# Quiet's lists: on a page only while Quiet is on, so they're kept apart,
+# in Quiet.bundle and under the manifest's "quiet", never with the blocker's.
+quiet_lists=(
+    "easylist-cookie CC-BY-3.0 [\"easylist-cookie\"]"
+)
 echo "Sorting domains"
 uv run --quiet --script scripts/lists/domains.py "$work" "$work/domains" "$domain_list_rules"
 domains_version=$(grep -m1 -i '^! Version:' "$work/domains-pro.src.txt" | sed 's/^! Version: *//')
@@ -107,9 +116,13 @@ for file in "$work"/domains-[0-9]*.txt; do
     lists+=("$(basename "$file" .txt) GPL-3.0-only $(jq -c '. + ["easylist", "easyprivacy"]' <<<"$hagezi_sources")")
 done
 
-rm -f "$out"/*.json.gz
+rm -f "$out"/*.json.gz "$out"/Quiet.bundle/*.json.gz
+mkdir -p "$out/Quiet.bundle"
 entries=()
-for list in "${lists[@]}"; do
+quiet_entries=()
+for list in "${lists[@]}" "${quiet_lists[@]/#/quiet }"; do
+    folder=
+    [[ $list == quiet\ * ]] && { list=${list#quiet }; folder=Quiet.bundle/; }
     read -r name licence list_sources <<<"$list"
     echo "Converting $name"
     input=$work/$name.txt
@@ -119,11 +132,15 @@ for list in "${lists[@]}"; do
         expires=$domains_expires
         ;;
     *)
-        # EasyList and EasyPrivacy get the allowlist too.
-        input=$work/$name.field.txt
-        cat "$work/$name.txt" scripts/lists/allowlist.txt >"$input"
+        # EasyList and EasyPrivacy get the allowlist too. The cookie list
+        # hides, never blocks a page, so it's left as it is.
+        if [[ $name != easylist-cookie ]]; then
+            input=$work/$name.field.txt
+            cat "$work/$name.txt" scripts/lists/allowlist.txt >"$input"
+        fi
         expires=$(grep -m1 -i '^! Expires:' "$work/$name.txt" | sed 's/^! Expires: *//' || true)
         list_version=$(grep -m1 -i '^! Version:' "$work/$name.txt" | sed 's/^! Version: *//' || true)
+        [[ -z $list_version ]] && list_version=$(grep -m1 -i '^! Last modified:' "$work/$name.txt" | sed 's/^! Last modified: *//' || true)
         ;;
     esac
     # Without a fixed hash seed the converter writes some rules in a
@@ -150,14 +167,15 @@ for list in "${lists[@]}"; do
         exit 1
     fi
     # -n leaves the name and time out, so the same list gives the same file.
-    gzip -9 -n -c "$work/$name.json" >"$out/$name.json.gz"
+    gzip -9 -n -c "$work/$name.json" >"$out/$folder$name.json.gz"
     sha=$(shasum -a 256 "$work/$name.json" | cut -d' ' -f1)
-    echo "  $rules rules, $(wc -c <"$out/$name.json.gz" | tr -d ' ') bytes gzipped"
-    entries+=("$(jq -n --arg name "$name" --arg file "$name.json.gz" --arg licence "$licence" \
+    echo "  $rules rules, $(wc -c <"$out/$folder$name.json.gz" | tr -d ' ') bytes gzipped"
+    entry=$(jq -n --arg name "$name" --arg file "$folder$name.json.gz" --arg licence "$licence" \
         --argjson sources "$list_sources" --argjson rules "$rules" --arg sha256 "$sha" \
         --arg listVersion "$list_version" --arg expires "$expires" \
         '{name: $name, file: $file, licence: $licence, sources: $sources, rules: $rules, sha256: $sha256,
-          listVersion: $listVersion, expires: $expires}')")
+          listVersion: $listVersion, expires: $expires}')
+    if [[ -n $folder ]]; then quiet_entries+=("$entry"); else entries+=("$entry"); fi
 done
 
 # Field's exceptions, as allowlist.txt has them (read the way domains.py
@@ -192,9 +210,10 @@ printf '%s\n' "${entries[@]}" | jq -s \
           {name: "swift-psl", revision: $revision, sha256: $pslSha256,
            url: "https://github.com/ameshkov/swift-psl/tree/\($revision)/Sources/PublicSuffixList/Resources"}]')" \
     --slurpfile sources "$sources/sources.json" \
+    --argjson quiet "$(printf '%s\n' "${quiet_entries[@]}" | jq -s .)" \
     --argjson allowlist "$(jq -n --argjson rules "$allowlist_rules" --argjson converted "$allowlist_converted" \
         '{rules: $rules, converted: $converted}')" \
     '{date: $date, converter: $converter, safariVersion: $safari, tools: $tools, sources: $sources[0],
-      allowlist: $allowlist, lists: .}' \
+      allowlist: $allowlist, lists: ., quiet: $quiet}' \
     >"$out/blocking-manifest.json"
 echo "Wrote $out"

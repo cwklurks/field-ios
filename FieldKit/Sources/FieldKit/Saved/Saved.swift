@@ -192,6 +192,11 @@ public struct Saved: Equatable, Sendable {
         return host + port + path + query
     }
 
+    /// Whether two addresses are the one page, as saving counts them.
+    public static func same(_ one: URL, _ other: URL) -> Bool {
+        key(one) == key(other)
+    }
+
     private static func withoutPassword(_ url: URL) -> URL? {
         guard url.user() != nil || url.password() != nil else { return url }
         guard var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }

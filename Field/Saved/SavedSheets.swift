@@ -69,8 +69,13 @@ enum SavedSheets {
     /// tidy it. A page saved already gets the sheet alone. False for
     /// anything that isn't a web page.
     @discardableResult
-    static func save(_ url: URL, title: String, in store: SavedStore, onDismiss: @escaping () -> Void = {}) -> Bool {
+    static func save(_ url: URL, title: String, in store: SavedStore, from tab: Tab? = nil,
+                     onDismiss: @escaping () -> Void = {}) -> Bool {
         guard let page = store.save(url, title: title) else { return false }
+        // The tab showing it has the page to keep for reading offline.
+        if let tab, !Offline.shared.shelf.has(page.id), !Offline.shared.declined.contains(page.id) {
+            Task { await Offline.shared.keep(tab, for: page) }
+        }
         guard let top else { return true }
         let host = Host(rootView: AnyView(EmptyView()))
         host.rootView = AnyView(SaveSheet(store: store, page: page) { [weak host] in

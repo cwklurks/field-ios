@@ -5,8 +5,12 @@ import UIKit
 /// The few things there are to choose: how the bar looks, how the app looks,
 /// and where searches go.
 struct SettingsView: View {
-    /// Where past searches are kept, for clearing them.
+    /// Where history and past searches are kept, to show and clear them.
     let history: HistoryStore
+    /// A page chosen from History: Settings goes and the page opens.
+    var open: (URL) -> Void = { _ in }
+    /// Clear History has run (HistorySection).
+    var cleared: () -> Void = {}
 
     @AppStorage("bar.look") private var barLook: BarLook = .glass
     @AppStorage("look") private var look: Look = .system
@@ -59,9 +63,19 @@ struct SettingsView: View {
                 // A container, so Clear Past Searches keeps its own.
                 .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("settings.suggest")
+                section("Quiet") { QuietSection() }
+                    .accessibilityElement(children: .contain)
+                    .accessibilityIdentifier("settings.quiet")
+                section("History") {
+                    HistorySection(history: history, open: open, cleared: cleared)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("settings.historySection")
+                section("Automatic Tidy") { AutoTidySection() }
                 section("Tabs untouched for") {
                     Segmented(options: [(7, "1 week"), (14, "2 weeks"), (30, "1 month")], selection: $staleDays)
                 }
+                section("Battery") { BatterySection() }
                 section("Private") { PrivateSettingsSection() }
                 #if FIELD_DEFAULT_BROWSER
                 section("Default browser") { DefaultBrowserSection() }
@@ -106,6 +120,10 @@ struct SettingsView: View {
 @MainActor
 enum SettingsSheet {
     private static var host: Host?
+    /// What the browser does with a page chosen from History, and after
+    /// Clear History; given at each opening.
+    private static var open: (URL) -> Void = { _ in }
+    private static var cleared: () -> Void = {}
 
     /// Two seconds on, when no finger is down (the timer doesn't fire while
     /// the run loop tracks one) and `busy` says nothing else is going on.
@@ -120,11 +138,14 @@ enum SettingsSheet {
         }
     }
 
-    static func present(_ history: HistoryStore, onDismiss: @escaping () -> Void) {
+    static func present(_ history: HistoryStore, open: @escaping (URL) -> Void = { _ in },
+                        cleared: @escaping () -> Void = {}, onDismiss: @escaping () -> Void) {
         guard var top = window?.rootViewController else { return }
         while let next = top.presentedViewController { top = next }
         let host = prepared(history)
         guard host.presentingViewController == nil else { return }
+        self.open = open
+        self.cleared = cleared
         host.onDismiss = onDismiss
         top.present(host, animated: true)
     }
@@ -136,7 +157,12 @@ enum SettingsSheet {
     private static func prepared(_ history: HistoryStore) -> Host {
         if let host { return host }
         // A sheet would have these from the root; a UIKit one doesn't.
-        let host = Host(rootView: AnyView(SettingsView(history: history).tint(Palette.ink).dynamicTypeSize(...Ramp.cap)))
+        let view = SettingsView(history: history, open: { url in
+            // Settings and History go together, and the page starts as they do.
+            SettingsSheet.host?.presentingViewController?.dismiss(animated: true)
+            SettingsSheet.open(url)
+        }, cleared: { SettingsSheet.cleared() })
+        let host = Host(rootView: AnyView(view.tint(Palette.ink).dynamicTypeSize(...Ramp.cap)))
         host.view.backgroundColor = Palette.UI.ground
         self.host = host
         // A hosting view builds nothing out of a window, and the first open
@@ -176,7 +202,7 @@ private struct PastSearches: View {
         let none = history.searches.isEmpty
         VStack(alignment: .leading, spacing: 4) {
             Button { asking = true } label: {
-                Text("Clear Past Searches")
+                Text("Clear Past Searches…")
                     .ramp(.row)
                     .foregroundStyle(none ? Palette.muted : Palette.ink)
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -232,7 +258,7 @@ private struct Engines: View {
                 .background(Palette.wash, in: .corner(Radius.filter))
                 .overlay {
                     RoundedRectangle.corner(Radius.filter)
-                        .strokeBorder(refused ? Color.red.opacity(0.35) : .clear, lineWidth: 1)
+                        .strokeBorder(refused ? Palette.unsafe.opacity(0.5) : .clear, lineWidth: 1)
                 }
                 .modifier(Shake(travel: travel))
                 .padding(.horizontal, 14)
@@ -274,7 +300,10 @@ private struct Engines: View {
         guard Engine.accepts(template) else {
             refused = true
             travel = 0
-            withAnimation(.easeOut(duration: 0.5)) { travel = 1 } completion: { travel = 0 }
+            // The red edge says it; the shake is decoration (Motion.light).
+            if !Motion.light {
+                withAnimation(.easeOut(duration: 0.5)) { travel = 1 } completion: { travel = 0 }
+            }
             typing = true
             return
         }

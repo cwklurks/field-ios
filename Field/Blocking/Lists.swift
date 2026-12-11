@@ -10,13 +10,25 @@ nonisolated struct BlockingManifest: Decodable, Sendable, Equatable {
         let file: String
         let rules: Int
         let sha256: String
+        /// Quiet's list: on a page only while Quiet is on there, never with
+        /// the blocker's. Set from the manifest key it's under.
+        var isQuiet = false
+
+        private enum CodingKeys: String, CodingKey { case name, file, rules, sha256 }
     }
 
+    /// The blocker's lists.
     let lists: [List]
-    /// Where the list files sit: beside the manifest.
+    /// Quiet's lists, in Quiet.bundle beside the blocker's.
+    var quiet: [List] = []
+    /// Where the list files sit: beside the manifest. A list's file is a
+    /// path from here.
     var directory: URL?
 
-    private enum CodingKeys: String, CodingKey { case lists }
+    private enum CodingKeys: String, CodingKey { case lists, quiet }
+
+    /// Every list, the blocker's first.
+    var every: [List] { lists + quiet }
 
     /// Every identifier Field compiles under starts with this; anything else
     /// in the store isn't Field's to remove.
@@ -24,7 +36,7 @@ nonisolated struct BlockingManifest: Decodable, Sendable, Equatable {
     static let resource = "blocking-manifest"
 
     var identifiers: [String] {
-        lists.map { "\(Self.prefix)\($0.name).\($0.sha256.prefix(16))" }
+        every.map { "\(Self.prefix)\($0.name).\($0.sha256.prefix(16))" }
     }
 
     /// Lists Field compiled once that this build no longer ships.
@@ -42,6 +54,15 @@ nonisolated struct BlockingManifest: Decodable, Sendable, Equatable {
               var manifest = try? JSONDecoder().decode(BlockingManifest.self, from: data) else { return nil }
         manifest.directory = url.deletingLastPathComponent()
         return manifest
+    }
+}
+
+nonisolated extension BlockingManifest {
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        lists = try container.decode([List].self, forKey: .lists)
+        quiet = try container.decodeIfPresent([List].self, forKey: .quiet)?
+            .map { var list = $0; list.isQuiet = true; return list } ?? []
     }
 }
 

@@ -54,7 +54,7 @@ struct TidySheet: View {
                     .contentShape(.rect)
                     .accessibilityIdentifier("tidy.cancel")
             }
-            Text("Suggested on this iPhone")
+            Text("Suggested on this phone")
                 .ramp(.caption)
                 .foregroundStyle(Palette.muted)
                 .accessibilityIdentifier("tidy.label")
@@ -217,6 +217,8 @@ struct TidyRow: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)
+        // Air between rows at large text, where two lines are taller than the row.
+        .padding(.vertical, 5)
         .frame(minHeight: 54)
         .contentShape(.rect)
     }

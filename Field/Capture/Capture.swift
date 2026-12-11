@@ -1,3 +1,4 @@
+import FieldKit
 import UIKit
 import WebKit
 
@@ -8,6 +9,9 @@ import WebKit
 /// Only what's already loaded goes in, and nothing is fetched. A private
 /// page can be captured on purpose, and a shared copy leaves Private like
 /// any share; the screenshot editor never gets one (`isPrivate`).
+///
+/// A PDF ends with a link back to the words that were on screen (SpotStamp),
+/// and "Link to This Spot" gives that link by itself, to copy or share.
 final class Capture: NSObject {
     /// Whether the page on screen is a private one. Set by Private.
     var isPrivate: () -> Bool = { false }
@@ -54,6 +58,72 @@ final class Capture: NSObject {
         )
     }
 
+    /// "Link to This Spot", with Copy and Share under it: the page's address
+    /// and the words on screen, which any browser scrolls to and marks.
+    /// Nil where there's no page to link to.
+    func spotMenu(presenter: UIViewController, source: UIView?) -> UIMenuElement? {
+        guard let tab = page(), web(of: tab) != nil, Self.isWeb(tab.url) else { return nil }
+        let copy = UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { [weak self] _ in
+            Task { await self?.copySpot() }
+        }
+        copy.accessibilityIdentifier = "spot.copy"
+        let share = UIAction(title: "Share…", image: UIImage(systemName: "square.and.arrow.up")) { [weak self, weak presenter, weak source] _ in
+            Task {
+                guard let self, let presenter else { return }
+                await self.shareSpot(from: presenter, source: source)
+            }
+        }
+        share.accessibilityIdentifier = "spot.share"
+        return UIMenu(
+            title: "Link to This Spot",
+            subtitle: isPrivate() ? "A shared link leaves Private." : nil,
+            image: UIImage(systemName: "text.viewfinder"),
+            children: [copy, share]
+        )
+    }
+
+    /// The link to what's on screen now, or nil (and a word about it) when
+    /// no words are.
+    func spotLink() async -> URL? {
+        guard let tab = page(), let web = web(of: tab), let url = tab.url, Self.isWeb(url),
+              let link = await PageSpot.link(to: web, at: url) else {
+            announce("No words on screen to link to.")
+            return nil
+        }
+        return link
+    }
+
+    /// On the pasteboard as a link and as text. From Private it stays on
+    /// this phone and goes after a couple of minutes, as its other copies do.
+    func copySpot() async {
+        guard let link = await spotLink() else { return }
+        if isPrivate() { PrivatePasteboard.copy(link) } else { Guarded.copy(link) }
+        announce("Copied a link to this spot.")
+    }
+
+    func shareSpot(from presenter: UIViewController, source: UIView?) async {
+        guard let link = await spotLink() else { return }
+        Self.shown = true
+        let sheet = UIActivityViewController(activityItems: [link], applicationActivities: nil)
+        sheet.popoverPresentationController?.sourceView = source
+        var top = presenter
+        while let above = top.presentedViewController { top = above }
+        top.present(sheet, animated: true)
+    }
+
+    private static func isWeb(_ url: URL?) -> Bool {
+        ["http", "https"].contains(url?.scheme?.lowercased() ?? "")
+    }
+
+    /// What a PDF's last page says and links to: the words on screen when
+    /// there are some, or else the page. Nil for a page that isn't on the web.
+    private func mark(for tab: Tab, in web: WKWebView) async -> SpotStamp.Mark? {
+        guard let url = tab.url, Self.isWeb(url) else { return nil }
+        let spot = await PageSpot.link(to: web, at: url)
+        return SpotStamp.Mark(link: spot ?? Guarded.stripped(Spot.page(of: url)), spot: spot != nil, title: tab.title,
+                              host: Bar.host(of: url) ?? "", date: .now, dark: tab.tone == .dark)
+    }
+
     /// Captures the page, then puts up the share sheet: Save to Files or
     /// Photos, Messages and the rest.
     func capture(_ kind: PageCapture.Kind, from presenter: UIViewController, source: UIView?) {
@@ -88,10 +158,12 @@ final class Capture: NSObject {
         }
         defer { saying.cancel() }
         async let cleared: Void = Task.detached(priority: .userInitiated) { PageCapture.clear() }.value
+        // A PDF keeps a link; a picture can't.
+        let mark = kind == .pdf ? await mark(for: tab, in: web) : nil
         let pdf = try await PageCapture.pdf(of: web)
         await cleared
         return try await Task.detached(priority: .userInitiated) {
-            try PageCapture.write(pdf, as: kind, named: name)
+            try PageCapture.write(mark.map { SpotStamp.stamp(pdf, with: $0) } ?? pdf, as: kind, named: name)
         }.value
     }
 
@@ -137,20 +209,25 @@ final class Capture: NSObject {
 
 extension Capture: UIScreenshotServiceDelegate {
     /// The system screenshot's "Full Page": the whole page as a PDF, opened
-    /// where the person was looking. Nothing for a private page, which goes
+    /// where the person was looking, and ending with a link back to the
+    /// words that were there. Nothing for a private page, which goes
     /// nowhere without being asked.
-    func screenshotService(_ screenshotService: UIScreenshotService) async -> (Data?, Int, CGRect) {
+    func screenshotServiceGeneratePDFRepresentation(_ screenshotService: UIScreenshotService) async -> (Data?, Int, CGRect) {
         await fullPage()
     }
 
     func fullPage() async -> (Data?, Int, CGRect) {
-        guard !isPrivate(), let web = page().flatMap(web(of:)) else { return (nil, 0, .zero) }
+        guard !isPrivate(), let tab = page(), let web = web(of: tab) else { return (nil, 0, .zero) }
         let scroll = web.scrollView
         let visible = scroll.bounds
         let width = scroll.contentSize.width
+        let mark = await mark(for: tab, in: web)
         guard let pdf = try? await PageCapture.pdf(of: web), !isPrivate() else { return (nil, 0, .zero) }
-        let pages = await Task.detached(priority: .userInitiated) { PageCapture.pageSizes(pdf) }.value
+        let (whole, pages) = await Task.detached(priority: .userInitiated) {
+            let whole = mark.map { SpotStamp.stamp(pdf, with: $0) } ?? pdf
+            return (whole, PageCapture.pageSizes(whole))
+        }.value
         let place = ScreenshotPlace.locate(visible: visible, contentWidth: width, pages: pages)
-        return (pdf, place.index, place.rect)
+        return (whole, place.index, place.rect)
     }
 }

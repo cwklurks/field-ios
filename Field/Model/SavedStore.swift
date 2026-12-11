@@ -65,6 +65,9 @@ import Observation
         if replayed { scheduleSave() }
     }
 
+    /// Its pages are made up, so nothing on disk goes by them.
+    var isSeeded: Bool { seed > 0 }
+
     // MARK: - reading
 
     func contains(_ url: URL) -> Bool { saved.contains(url) }
@@ -84,9 +87,17 @@ import Observation
         return saved.pages.first { $0.id == id }
     }
 
-    func unsave(_ url: URL) { change { $0.unsave(url) } }
+    /// A page that goes takes its copy on the phone with it (Field/Offline).
+    func unsave(_ url: URL) {
+        let gone = saved.page(for: url)?.id
+        change { $0.unsave(url) }
+        if let gone { Offline.shared.remove([gone]) }
+    }
 
-    func remove(_ id: UUID) { change { $0.remove(id) } }
+    func remove(_ id: UUID) {
+        change { $0.remove(id) }
+        Offline.shared.remove([id])
+    }
 
     func star(_ id: UUID, _ on: Bool = true) { change { $0.star(id, on) } }
 

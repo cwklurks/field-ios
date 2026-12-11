@@ -24,10 +24,7 @@ struct About: View {
                         Text("MIT License").ramp(.caption).foregroundStyle(Palette.muted)
                     }
                     Spacer()
-                    Image(systemName: "chevron.right")
-                        .ramp(.caption)
-                        .fontWeight(.medium)
-                        .foregroundStyle(Palette.faint)
+                    Chevron()
                 }
                 .padding(.horizontal, 14)
                 .padding(.vertical, 12)
@@ -57,10 +54,7 @@ struct About: View {
                                         .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer()
-                                Image(systemName: "chevron.right")
-                                    .ramp(.caption)
-                                    .fontWeight(.medium)
-                                    .foregroundStyle(Palette.faint)
+                                Chevron()
                             }
                             .padding(.horizontal, 14)
                             .padding(.vertical, 12)
@@ -170,7 +164,7 @@ private enum Notices {
 /// The licences Field and what it ships come under, each bundled in full
 /// from the repository's own copy (project.yml).
 enum Licence: String, CaseIterable, Identifiable {
-    case mpl, gpl, ccBySA, apache
+    case mpl, gpl, ccBySA, ccBy, apache
 
     var id: Self { self }
 
@@ -179,6 +173,7 @@ enum Licence: String, CaseIterable, Identifiable {
         case .mpl: "Mozilla Public License 2.0"
         case .gpl: "GNU General Public License 3.0"
         case .ccBySA: "Creative Commons BY-SA 3.0"
+        case .ccBy: "Creative Commons BY 3.0"
         case .apache: "Apache License 2.0"
         }
     }
@@ -189,7 +184,8 @@ enum Licence: String, CaseIterable, Identifiable {
         case .mpl: "Field, Brave's lists and the Public Suffix List"
         case .gpl: "HaGeZi's block lists"
         case .ccBySA: "EasyList and EasyPrivacy"
-        case .apache: "DuckDuckGo's tracking parameters"
+        case .ccBy: "The EasyList Cookie List, used by Quiet"
+        case .apache: "DuckDuckGo's tracking parameters and Mozilla's Readability"
         }
     }
 
@@ -198,6 +194,7 @@ enum Licence: String, CaseIterable, Identifiable {
         case .mpl: ("LICENSE", nil)
         case .gpl: ("GPL-3.0", "txt")
         case .ccBySA: ("CC-BY-SA-3.0", "txt")
+        case .ccBy: ("CC-BY-3.0", "txt")
         case .apache: ("Apache-2.0", "txt")
         }
     }

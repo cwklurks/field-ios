@@ -21,6 +21,11 @@ import UniformTypeIdentifiers
     private var loading: [UUID: Task<UIImage?, Never>] = [:]
     /// The launch's picture on its way (see prefetch).
     private var early: (id: UUID, arrival: Arrival)?
+    /// Saving battery (Power): new pictures wait here, the latest of each
+    /// tab only, and go to disk together (flushPictures) rather than one
+    /// write for every switch.
+    var holding: () -> Bool = { Power.saving }
+    private var held: [UUID: CGImage] = [:]
 
     init(directory: URL?) {
         self.directory = directory
@@ -37,6 +42,11 @@ import UniformTypeIdentifiers
     /// From memory, or read and decoded off the main thread.
     func load(_ id: UUID) async -> UIImage? {
         if let image = image(id) { return image }
+        if let cg = held[id] {
+            let image = UIImage(cgImage: cg, scale: CGFloat(cg.width) / Snapshots.width, orientation: .up)
+            keep(image, id)
+            return image
+        }
         if let running = loading[id] { return await running.value }
         guard let file = file(id) else { return nil }
         let task = Task.detached(priority: .userInitiated) { Snapshots.decode(file) }
@@ -88,11 +98,29 @@ import UniformTypeIdentifiers
     func put(_ image: UIImage, for id: UUID) {
         keep(image, id)
         guard let file = file(id), let cg = image.cgImage else { return }
+        if holding() {
+            held[id] = cg
+            // About 3 MB each, so only a few wait.
+            if held.count > 6 { flushPictures() }
+            return
+        }
         Task.detached(priority: .utility) { Snapshots.encode(cg, to: file) }
+    }
+
+    /// Writes the pictures held while saving: going to the background, or
+    /// when saving stops.
+    @discardableResult
+    func flushPictures() -> Task<Void, Never> {
+        let writes = held.compactMap { id, cg in file(id).map { (cg, $0) } }
+        held = [:]
+        return Task.detached(priority: .utility) {
+            for (cg, file) in writes { Snapshots.encode(cg, to: file) }
+        }
     }
 
     func remove(_ id: UUID) {
         memory.removeObject(forKey: id as NSUUID)
+        held[id] = nil
         guard let file = file(id) else { return }
         Task.detached(priority: .utility) { try? FileManager.default.removeItem(at: file) }
     }

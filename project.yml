@@ -43,6 +43,8 @@ targets:
         buildPhase: resources
       - path: LICENSES/CC-BY-SA-3.0.txt
         buildPhase: resources
+      - path: LICENSES/CC-BY-3.0.txt
+        buildPhase: resources
       - path: LICENSES/Apache-2.0.txt
         buildPhase: resources
     dependencies:
@@ -69,6 +71,9 @@ targets:
         INFOPLIST_KEY_NSFaceIDUsageDescription: "Only to unlock Private, so nobody else can open it."
         # The web view's own "Add to Photos" on a long-pressed image; without it iOS ends the app.
         INFOPLIST_KEY_NSPhotoLibraryAddUsageDescription: "Only to save a picture you chose to keep."
+        # Downloads land in Documents/Downloads. This and UIFileSharingEnabled, which no
+        # build setting writes (Field/Info.plist), show it in Files, under On My iPhone.
+        INFOPLIST_KEY_LSSupportsOpeningDocumentsInPlace: "YES"
       configs:
         Debug:
           INFOPLIST_PREPROCESSOR_DEFINITIONS: FIELD_TEST_SCHEME
